@@ -16,9 +16,34 @@ def smoke():
     print('Mikrofone:', voice.mic_devices()[:4])
 
 
+def keep_a_log():
+    """Started without a console (pythonw) there is nowhere for errors to go: write them to data/iris.log.
+
+    Without this an unexpected error ends the app with no trace of why.
+    """
+    import faulthandler, traceback
+    from iris import config
+    path = config.data_dir() / 'iris.log'
+    if path.exists() and path.stat().st_size > 2_000_000:
+        path.unlink()
+    log = open(path, 'a', encoding='utf-8', buffering=1)
+    log.write(f"\n--- Start {__import__('time').strftime('%Y-%m-%d %H:%M:%S')} ---\n")
+    if sys.stderr is None or sys.stdout is None:
+        sys.stderr = sys.stdout = log
+    faulthandler.enable(log)
+
+    def report(kind, value, trace):
+        log.write(''.join(traceback.format_exception(kind, value, trace)))
+
+    sys.excepthook = report
+    __import__('threading').excepthook = lambda args: report(args.exc_type, args.exc_value, args.exc_traceback)
+    return log
+
+
 def main():
     if '--smoke' in sys.argv:
         return smoke()
+    log = keep_a_log()
     from PySide6.QtNetwork import QLocalServer, QLocalSocket
     from PySide6.QtWidgets import QApplication
     from iris.app import IrisApp
