@@ -1,0 +1,410 @@
+"""Find the agents installed and signed in on this PC and run one turn with them.
+
+Default is Codex. The prompt never travels as a command-line argument: it goes
+through stdin or a prompt file, so line breaks and quotes survive the .cmd shims.
+"""
+import base64, http.client, json, os, pathlib, re, shlex, shutil, subprocess, threading, time, tomllib, urllib.error, urllib.parse, urllib.request
+
+HOME = pathlib.Path.home()
+OLLAMA_URL = os.environ.get('IRIS_OLLAMA_URL', 'http://127.0.0.1:11434')
+READ_PROMPT = ('Read the file prompt.md in the current directory and follow it exactly. '
+               'Your reply must contain only what that file asks for.')
+ORDER = ['direct', 'codex', 'claude', 'agy', 'kimi', 'gemini', 'ollama', 'custom']
+LABELS = {'direct': 'OpenAI-kompatible API direkt (am schnellsten)', 'codex': 'Codex (Kommandozeile)', 'claude': 'Claude Code', 'agy': 'Gemini über Antigravity (agy)', 'kimi': 'Kimi',
+          'gemini': 'Gemini CLI', 'ollama': 'Lokale Modelle (Ollama)', 'custom': 'Eigener Befehl'}
+_NO_WINDOW = 0x08000000
+_cache = {'at': 0.0, 'list': None}
+
+
+def _find(names):
+    for n in names:
+        p = shutil.which(n)
+        if p:
+            return p
+    return None
+
+
+def _exists(paths):
+    return any(pathlib.Path(p).exists() for p in paths)
+
+
+def ollama_models():
+    try:
+        with urllib.request.urlopen(OLLAMA_URL + '/api/tags', timeout=3) as r:
+            return [m['name'] for m in json.load(r).get('models', [])]
+    except (OSError, ValueError):
+        return []
+
+
+def detect(refresh=False, cfg=None):
+    """List of dicts: id, label, exe, logged_in, models (Ollama only). Cached for 30 s."""
+    if _cache['list'] is not None and not refresh and time.time() - _cache['at'] < 30:
+        found = [dict(a) for a in _cache['list']]
+    else:
+        found = []
+
+        def add(id_, label, exe, logged):
+            found.append({'id': id_, 'label': label, 'exe': exe, 'logged_in': bool(exe and logged)})
+
+        add('direct', LABELS['direct'], (_proxy() or (None,))[0], True)
+        add('codex', LABELS['codex'], _find(['codex', 'codex.cmd']), _exists([HOME / '.codex' / 'auth.json']))
+        add('claude', LABELS['claude'], _find(['claude', 'claude.exe']),
+            _exists([HOME / '.claude' / '.credentials.json', HOME / '.claude.json']))
+        add('agy', LABELS['agy'], _find(['agy', 'agy.cmd', 'agy.exe']),
+            _exists([HOME / 'AppData' / 'Local' / 'agy', HOME / '.antigravity',
+                     HOME / 'AppData' / 'Roaming' / 'Antigravity']))
+        add('kimi', LABELS['kimi'], _find(['kimi', 'kimi.exe']),
+            _exists([HOME / '.kimi-code' / 'config.toml', HOME / '.kimi-code' / 'credentials']))
+        add('gemini', LABELS['gemini'], _find(['gemini', 'gemini.cmd']), _exists([HOME / '.gemini']))
+        oll = _find(['ollama', 'ollama.exe'])
+        models = ollama_models()
+        found.append({'id': 'ollama', 'label': LABELS['ollama'], 'exe': oll or OLLAMA_URL,
+                      'logged_in': bool(models), 'models': models})
+        _cache.update(at=time.time(), list=[dict(a) for a in found])
+    custom = (cfg or {}).get('custom_cmd')
+    found.append({'id': 'custom', 'label': LABELS['custom'], 'exe': custom or None,
+                  'logged_in': bool(custom)})
+    return found
+
+
+_lists = {}                      # name -> (fetched at, list)
+
+
+def _fresh(name, fetch, max_age):
+    """Fetch a model list anew unless the last fetch is younger than max_age seconds."""
+    at, items = _lists.get(name, (0.0, []))
+    if time.time() - at >= max_age:
+        items = fetch()
+        _lists[name] = (time.time(), items)
+    return list(items)
+
+
+def _proxy():
+    """(base URL, key) of the OpenAI-compatible API for the direct route, or None.
+
+    IRIS_API_BASE and IRIS_API_KEY choose any compatible endpoint (a gateway, a local server);
+    without them OPENAI_API_KEY is used against api.openai.com. The key never leaves this module.
+    """
+    key = (os.environ.get('IRIS_API_KEY') or os.environ.get('OPENAI_API_KEY') or '').strip()
+    base = (os.environ.get('IRIS_API_BASE') or 'https://api.openai.com/v1').rstrip('/')
+    return (base, key) if key else None
+
+
+def _fetch_proxy_routes():
+    try:
+        base, key = _proxy()
+        req = urllib.request.Request(base + '/models', headers={'Authorization': 'Bearer ' + key})
+        with urllib.request.urlopen(req, timeout=5) as r:
+            return sorted(m['id'] for m in json.load(r).get('data', []))
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+
+
+def _fetch_agy_models():
+    exe = _find(['agy', 'agy.cmd', 'agy.exe'])
+    if not exe:
+        return []
+    try:
+        out = subprocess.run([exe, 'models'], capture_output=True, text=True, timeout=30, encoding='utf-8', errors='replace',
+                             stdin=subprocess.DEVNULL, creationflags=_NO_WINDOW).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return []
+    return [line.split('\t')[0].strip() for line in out.splitlines() if '\t' in line]
+
+
+def proxy_routes(max_age=0):
+    """Models the OpenAI-compatible API of the direct route offers.
+
+    [] when no key is set or the API cannot be reached.
+    """
+    return _fresh('proxy', _fetch_proxy_routes, max_age)
+
+
+def agy_models(max_age=0):
+    """Gemini models the signed-in Antigravity account offers (`agy models`)."""
+    return _fresh('agy', _fetch_agy_models, max_age)
+
+
+def model_choices(agent_id, max_age=0):
+    """Models an agent offers right now. Fetched anew on every call unless max_age allows a recent list.
+
+    Models that disappeared upstream are gone from the list, new ones are in it.
+    """
+    if agent_id == 'ollama':
+        return _fresh('ollama', ollama_models, max_age)
+    if agent_id == 'agy':
+        return agy_models(max_age)
+    if agent_id in ('codex', 'direct'):
+        return sorted(proxy_routes(max_age), key=lambda r: (not r.startswith('codex/'), r))
+    if agent_id == 'claude':
+        return [r for r in proxy_routes(max_age) if r.startswith('claude/')]
+    return []
+
+
+def model_for(cfg, agent_id):
+    """The model chosen for this agent ('' = the agent's own default)."""
+    models = cfg.get('models') or {}
+    if agent_id in models:
+        return models[agent_id] or ''
+    return cfg.get('model', '') if agent_id == cfg.get('agent') else ''
+
+
+def _newest_codex(routes):
+    """Highest-numbered codex/gpt-N-sol route, the family the default comes from."""
+    best = [(float(m.group(1)), r) for r in routes if (m := re.fullmatch(r'(?:codex/)?gpt-(\d+(?:\.\d+)?)(?:-sol)?', r))]
+    return max(best)[1] if best else ''
+
+
+def resolve_model(cfg, agent_id, max_age=60):
+    """Chosen model if the agent still offers it; otherwise a current replacement.
+
+    Returns (model, note). note is '' or a sentence saying which model was dropped.
+    An empty or unreachable catalogue never overrides the user's choice.
+    """
+    chosen = model_for(cfg, agent_id)
+    if not chosen:
+        return '', ''
+    offered = model_choices(agent_id, max_age)
+    if not offered or chosen in offered:
+        return chosen, ''
+    replacement = _newest_codex(offered) if agent_id in ('codex', 'direct') else (offered[0] if agent_id == 'ollama' else '')
+    return replacement, f'Modell {chosen} gibt es nicht mehr, nehme {replacement or "das Standardmodell"}'
+
+
+def available(cfg=None):
+    return [a for a in detect(cfg=cfg) if a['logged_in']]
+
+
+def _custom_argv(cmd, image, prompt_file):
+    parts = list(cmd) if isinstance(cmd, (list, tuple)) else [p.strip('"') for p in shlex.split(cmd, posix=False)]
+    return [p.replace('{image}', str(image or '')).replace('{prompt_file}', str(prompt_file)) for p in parts]
+
+
+def build(agent_id, prompt, model=None, image=None, workdir=None, cfg=None):
+    """Return (argv, stdin_text) for one non-interactive turn. Writes prompt.md into workdir."""
+    cfg = cfg or {}
+    workdir = pathlib.Path(workdir or HOME)
+    prompt_file = workdir / 'prompt.md'
+    prompt_file.write_text(prompt, encoding='utf-8')
+    if agent_id == 'custom':
+        if not cfg.get('custom_cmd'):
+            raise FileNotFoundError('Kein eigener Befehl hinterlegt')
+        return _custom_argv(cfg['custom_cmd'], image, prompt_file), prompt
+    exe = {a['id']: a['exe'] for a in detect(cfg=cfg)}.get(agent_id)
+    if not exe:
+        raise FileNotFoundError(f'{agent_id} ist nicht installiert')
+    m = ['--model', model] if model else []
+    if agent_id == 'codex':
+        argv = [exe, 'exec', '--skip-git-repo-check', '--sandbox', 'read-only', '--color', 'never',
+                '-C', str(workdir)] + (['-m', model] if model else [])
+        if image:
+            argv += ['-i', str(image)]
+        return argv + ['--', '-'], prompt
+    if agent_id == 'claude':
+        return [exe, '-p', '--output-format', 'text'] + m, prompt
+    if agent_id == 'agy':
+        return [exe, '--print', READ_PROMPT, '--output-format', 'text'] + m, None
+    if agent_id == 'kimi':
+        return [exe, '-p', READ_PROMPT] + (['-m', model] if model else []), None
+    if agent_id == 'gemini':
+        return [exe, '-p', READ_PROMPT, '--skip-trust'] + (['-m', model] if model else []), None
+    raise KeyError(agent_id)
+
+
+_conn = {'key': None, 'conn': None}
+
+
+def _drop_connection():
+    if _conn['conn'] is not None:
+        try:
+            _conn['conn'].close()
+        except OSError:
+            pass
+    _conn.update(key=None, conn=None)
+
+
+def _open_stream(base, key, payload, timeout, fresh=False):
+    """POST a chat request on a connection that stays open between turns (saves the TLS handshake every step)."""
+    url = urllib.parse.urlsplit(base)
+    ident = (url.scheme, url.netloc)
+    if fresh or _conn['key'] != ident:
+        _drop_connection()
+        maker = http.client.HTTPSConnection if url.scheme == 'https' else http.client.HTTPConnection
+        _conn.update(key=ident, conn=maker(url.netloc, timeout=timeout))
+    conn = _conn['conn']
+    conn.request('POST', url.path.rstrip('/') + '/chat/completions', body=payload,
+                 headers={'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json'})
+    return conn.getresponse()
+
+
+class AgentRun:
+    """One cancellable agent turn. run() blocks and returns (returncode, reply text)."""
+
+    def __init__(self, agent_id, prompt, model=None, image=None, workdir=None, cfg=None, on_line=None):
+        self.agent_id, self.prompt, self.model, self.image = agent_id, prompt, model, image
+        self.workdir, self.cfg, self.on_line = workdir, cfg or {}, on_line
+        self.proc = self._resp = None
+        self.cancelled = False
+        self.stderr = ''
+
+    def cancel(self):
+        self.cancelled = True
+        if self.proc and self.proc.poll() is None:
+            subprocess.run(['taskkill', '/PID', str(self.proc.pid), '/T', '/F'],
+                           capture_output=True, creationflags=_NO_WINDOW)
+        if self._resp:
+            try:
+                self._resp.close()
+            except OSError:
+                pass
+            if self.agent_id == 'direct':
+                _drop_connection()                     # cut the stream in flight
+
+    def run(self, timeout=300):
+        if self.agent_id == 'ollama':
+            return self._run_ollama(timeout)
+        if self.agent_id == 'direct':
+            return self._run_direct(timeout)
+        argv, stdin_text = build(self.agent_id, self.prompt, self.model, self.image, self.workdir, self.cfg)
+        env = dict(os.environ, IRIS_IMAGE=str(self.image or ''), PYTHONIOENCODING='utf-8')
+        self.proc = subprocess.Popen(argv, cwd=str(self.workdir) if self.workdir else None, env=env,
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                     text=True, encoding='utf-8', errors='replace', creationflags=_NO_WINDOW)
+        err, lines = [], []
+
+        def feed():
+            try:
+                if stdin_text:
+                    self.proc.stdin.write(stdin_text)
+                self.proc.stdin.close()
+            except OSError:
+                pass
+
+        threading.Thread(target=feed, daemon=True).start()
+        def give_up():
+            """The provider keeps reconnecting and nothing has come back: fail now, not at the time limit."""
+            if self.proc.poll() is None and not lines:
+                was_cancelled = self.cancelled
+                self.cancel()
+                self.cancelled = was_cancelled
+
+        def watch_errors():
+            armed = False
+            for line in self.proc.stderr:
+                err.append(line)
+                if not armed and 'Reconnecting...' in line:
+                    armed = True
+                    grace = threading.Timer(25, give_up)
+                    grace.daemon = True
+                    grace.start()
+
+        threading.Thread(target=watch_errors, daemon=True).start()
+        timer = threading.Timer(timeout, self.cancel)
+        timer.start()
+        try:
+            for line in self.proc.stdout:
+                lines.append(line.rstrip('\r\n'))
+                if self.on_line:
+                    self.on_line(lines[-1])
+            rc = self.proc.wait()
+        finally:
+            timer.cancel()
+        self.stderr = ''.join(err)
+        return rc, '\n'.join(lines).strip()
+
+    def _emit_stream(self, pieces):
+        """Collect streamed text and hand over every finished line at once, so commands run while the reply arrives."""
+        text, pending = [], ''
+        for piece in pieces:
+            text.append(piece)
+            pending += piece
+            while '\n' in pending:
+                line, pending = pending.split('\n', 1)
+                if self.on_line:
+                    self.on_line(line)
+        if pending and self.on_line:
+            self.on_line(pending)
+        return ''.join(text).strip()
+
+    def _run_direct(self, timeout):
+        """One streamed chat completion against the OpenAI-compatible API: no CLI start-up, about two seconds per turn."""
+        proxy = _proxy()
+        if not proxy:
+            raise FileNotFoundError('Kein API-Schlüssel gesetzt (OPENAI_API_KEY oder IRIS_API_KEY)')
+        base, key = proxy
+        content = [{'type': 'text', 'text': self.prompt}]
+        if self.image:
+            data = base64.b64encode(pathlib.Path(self.image).read_bytes()).decode()
+            content.append({'type': 'image_url', 'image_url': {'url': 'data:image/jpeg;base64,' + data}})
+        body = {'model': self.model or next(iter(proxy_routes(max_age=600)), ''), 'stream': True,
+                'messages': [{'role': 'user', 'content': content}]}
+        effort = self.cfg.get('direct_effort', 'low')
+        if effort and 'gpt' in body['model']:
+            body['reasoning_effort'] = effort         # measured: low answers in 1.5 s instead of 3 s, same accuracy
+
+        def pieces():
+            for raw in self._resp:
+                line = raw.decode('utf-8', 'replace').strip()
+                if not line.startswith('data:') or line == 'data: [DONE]':
+                    continue
+                try:
+                    piece = json.loads(line[5:])['choices'][0].get('delta', {}).get('content')
+                except (ValueError, KeyError, IndexError):
+                    piece = None
+                if piece:
+                    yield piece
+
+        payload = None
+        for attempt in (1, 2, 3):
+            payload = json.dumps(body).encode()
+            try:
+                self._resp = _open_stream(base, key, payload, min(timeout, 90), fresh=attempt > 1)
+                if self._resp.status == 400 and body.pop('reasoning_effort', None):
+                    self._resp.read()
+                    continue                           # this route does not take the setting: ask again without it
+                if self._resp.status >= 400:
+                    self.stderr = f'HTTP {self._resp.status}: {self._resp.read()[:300].decode("utf-8", "replace")}'
+                    break
+                return 0, self._emit_stream(pieces())
+            except (OSError, ValueError, http.client.HTTPException) as e:
+                self.stderr = str(e)
+                _drop_connection()
+                if self.cancelled or attempt == 3:
+                    break                              # a kept connection can have gone stale: try once more, fresh
+        return 1, ''
+
+    def _run_ollama(self, timeout):
+        model = self.model or next(iter(ollama_models()), None)
+        if not model:
+            raise FileNotFoundError('Kein lokales Modell gefunden (läuft Ollama?)')
+        msg = {'role': 'user', 'content': self.prompt}
+        if self.image:
+            msg['images'] = [base64.b64encode(pathlib.Path(self.image).read_bytes()).decode()]
+        body = json.dumps({'model': model, 'messages': [msg], 'stream': True}).encode()
+        req = urllib.request.Request(OLLAMA_URL + '/api/chat', data=body,
+                                     headers={'Content-Type': 'application/json'})
+        text, pending = [], ''
+        try:
+            self._resp = urllib.request.urlopen(req, timeout=timeout)
+            for raw in self._resp:
+                piece = json.loads(raw).get('message', {}).get('content', '')
+                text.append(piece)
+                pending += piece
+                while '\n' in pending and self.on_line:
+                    line, pending = pending.split('\n', 1)
+                    self.on_line(line)
+            if pending and self.on_line:
+                self.on_line(pending)
+        except (OSError, ValueError) as e:
+            if self.cancelled:
+                return 1, ''.join(text).strip()
+            self.stderr = str(e)
+            return 1, ''.join(text).strip()
+        return 0, ''.join(text).strip()
+
+
+def run(agent_id, prompt, model=None, image=None, workdir=None, cfg=None, timeout=300):
+    """Blocking helper: (returncode, stdout, stderr)."""
+    r = AgentRun(agent_id, prompt, model, image, workdir, cfg)
+    rc, out = r.run(timeout)
+    return rc, out, r.stderr

@@ -1,0 +1,465 @@
+"""Wires the panel, overlay, engine, voice, shortcuts and tray into one application."""
+import pathlib, sys, threading, time, winreg
+from PySide6.QtCore import QObject, QTimer, Signal
+from PySide6.QtGui import QAction
+from PySide6.QtWidgets import QMenu, QSystemTrayIcon
+from . import capture, config, control, i18n, realtime, voice
+from .i18n import t
+from .brain import Brain
+from .engine import Engine
+from .hotkeys import Hotkeys
+from .store import Store
+from .vault import Vault
+from .ui import art, theme
+from .ui.launcher import LauncherPanel
+from .ui.logwin import LogWindow
+from .ui.onboarding import Onboarding
+from .ui.overlay import Overlay
+from .ui.settings import SettingsWindow
+
+RUN_KEY = r'Software\Microsoft\Windows\CurrentVersion\Run'
+
+
+def set_autostart(on):
+    """Add or remove Iris from the programs Windows starts at sign-in (current user only)."""
+    with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
+        if on:
+            exe = sys.executable.replace('python.exe', 'pythonw.exe')
+            winreg.SetValueEx(key, 'Iris', 0, winreg.REG_SZ, f'"{exe}" "{config.home() / "iris_pc.py"}"')
+        else:
+            try:
+                winreg.DeleteValue(key, 'Iris')
+            except FileNotFoundError:
+                pass
+
+
+class IrisApp(QObject):
+    _transcribed = Signal(str)
+    _acted = Signal(str, str)                # call id, result of an immediate action in a live call
+
+    def __init__(self, qt_app, input_backend=None, transcriber=None, tray=True, onboarding=True, call_factory=None):
+        super().__init__()
+        self.qt, self.cfg = qt_app, config.load()
+        i18n.set_language(self.cfg.get('ui_language', 'en'))
+        theme.apply(self.cfg.get('theme', 'blue'))
+        self.store = Store(config.data_dir() / 'iris.db')
+        self.engine = Engine(self.cfg, self.store, input_backend)
+        self.brain = Brain(self.store, config.data_dir(), enabled=self.cfg.get('use_memory', True),
+                           mode=self.cfg.get('memory_engine', 'mem0'))
+        self.vault = Vault(self.cfg.get('vault_dir'))
+        self.engine.brain, self.engine.vault = self.brain, self.vault
+        if isinstance(self.engine.input, control.RealInput):
+            self.engine.watch = control.UserWatch()     # lets Iris pause the moment the user takes over
+        self.brain.warm()
+        self.transcriber = transcriber or voice.transcribe
+        self.speaker = voice.Speaker()
+        self.recorder = voice.Recorder(config.data_dir() / 'last_mic.wav')
+        self.settings = self.log_window = self.intro = self.tray = None
+        self.call, self._call_factory, self._screen_calls = None, call_factory or self._new_call, {}
+        self.messages = []                               # shortcut problems, shown in the tray
+
+        self.panel = LauncherPanel(self.store.history, self.cfg['keep_focus'], self.cfg['show_cloud'])
+        self.panel.place(self.cfg.get('panel_pos'))
+        self.overlay = Overlay()
+        self._cover_display()
+        self.overlay.home = self.panel.cloud_center        # the pointer flies out of the cloud and back into it
+        self.overlay.undocked.connect(lambda: self.panel.set_arrow_out(True))
+        self.overlay.docked.connect(lambda: self.panel.set_arrow_out(False))
+
+        self.panel.submitted.connect(self.submit)
+        self.panel.stop_requested.connect(self.stop)
+        self.panel.mic_toggled.connect(self.toggle_voice)
+        self.panel.escaped.connect(self._escape)
+        self.panel.moved.connect(self._remember_position)
+        self.panel.cloud_clicked.connect(self.toggle_composer)
+        e = self.engine
+        e.state_changed.connect(self._engine_state)
+        e.status.connect(self.panel.set_status)
+        e.said.connect(lambda text: self.panel.show_notice(text, 0 if text.rstrip().endswith('?') else 14))
+        e.spoke.connect(self._say)
+        # Read the count on delivery: the number carried by a signal from the worker thread can be stale.
+        e.queue_changed.connect(lambda _count: self.panel.set_queued(e.pending()))
+        e.cursor_moved.connect(self.overlay.move_cursor)
+        e.cursor_hidden.connect(self.overlay.hide_cursor)
+        e.clicked.connect(self.overlay.ripple)
+        e.drawn.connect(self.overlay.add_shape)
+        e.erased.connect(self.overlay.erase)
+        e.review_done.connect(self.overlay.end_review)
+        e.logged.connect(self._logged)
+        e.task_finished.connect(self._task_finished)
+        self.recorder.level.connect(self.panel.set_level)
+        self.recorder.finished.connect(self._recorded)
+        self.recorder.failed.connect(self.panel.show_notice)
+        self._transcribed.connect(self._heard)
+        self._acted.connect(lambda call_id, result: self.call and self.call.tool_result(
+            call_id, result, respond=any(not line.endswith('-> ok') for line in result.splitlines())))
+
+        self.hotkeys = Hotkeys()
+        self.qt.installNativeEventFilter(self.hotkeys)
+        self._bind_hotkeys()
+        self._esc_at, self._esc_was_down = 0.0, False
+        self._esc_timer = QTimer(self, interval=30)
+        self._esc_timer.timeout.connect(self._poll_escape)
+
+        if tray and QSystemTrayIcon.isSystemTrayAvailable():
+            self._build_tray()
+        if self.cfg['show_cloud']:
+            self.panel.show()
+        self._apply_capture_visibility()
+        if onboarding and not self.cfg.get('onboarded'):
+            self.open_onboarding()
+
+    # ---- setup --------------------------------------------------------------
+    def _bind_hotkeys(self):
+        self.messages = [m for m in (self.hotkeys.set('open', self.cfg.get('hotkey'), self.toggle_composer),
+                                     self.hotkeys.set('stop', self.cfg.get('stop_hotkey'), self.stop)) if m]
+        if self.messages and self.tray:
+            self.tray.showMessage('Iris', '\n'.join(self.messages), QSystemTrayIcon.MessageIcon.Warning)
+
+    def _cover_display(self):
+        self.overlay.cover(self.cfg.get('display', 'all'))
+        self.overlay.pointer_size = int(self.cfg.get('pointer_size', 22))
+
+    def _apply_capture_visibility(self):
+        """Unless the user wants the agent to see Iris, keep Iris's own windows out of screenshots."""
+        hide = not self.cfg.get('see_iris')
+        for window in (self.panel, self.overlay):
+            capture.exclude_from_capture(window.winId(), hide)
+
+    def _build_tray(self):
+        self.tray = QSystemTrayIcon(art.app_icon(), self)
+        self.tray.setToolTip('Iris')
+        menu = QMenu()
+        for label, slot in (('Iris öffnen', self.toggle_composer), ('Sprechen', self.toggle_voice),
+                            ('Stopp', self.stop), ('Zeichnungen entfernen', self.overlay.erase), (None, None), ('Einstellungen …', self.open_settings),
+                            ('Sitzungsprotokoll …', self.open_log), ('Einführung …', self.open_onboarding),
+                            (None, None), ('Beenden', self.quit)):
+            if label is None:
+                menu.addSeparator()
+                continue
+            action = QAction(t(label), menu)
+            action.triggered.connect(slot)
+            menu.addAction(action)
+        self._tray_menu = menu
+        self.tray.setContextMenu(menu)
+        self.tray.activated.connect(lambda why: self.toggle_composer()
+                                    if why == QSystemTrayIcon.ActivationReason.Trigger else None)
+        self.tray.show()
+
+    # ---- actions ------------------------------------------------------------
+    def toggle_composer(self):
+        """The shortcut starts a session (composer open, listening at once) and the same shortcut ends it."""
+        if self.call:
+            self.end_call()
+            self.panel.close_composer()
+        elif self.panel.is_open:
+            self.panel.close_composer()
+        else:
+            self.panel.open_composer()
+            if self.cfg.get('voice_mode', 'live') == 'live' and self.cfg.get('listen_on_open', True) and realtime.available():
+                self.start_call()
+
+    def submit(self, text, voice_input=False):
+        if not text.strip():
+            return None
+        self.panel.show_notice('')
+        self.speaker.hush()
+        if self.call and not voice_input:
+            self.store.log('getippt', text.strip())
+            self.call.send_text(text.strip())        # typing and talking mix freely during a call
+            return None
+        return self.engine.submit(text.strip(), voice_input)
+
+    def stop(self):
+        if self.call:
+            self.end_call()
+        if self.recorder.active:
+            self.recorder.stop(cancel=True)
+        self.speaker.hush()
+        self.engine.stop()
+        if not self.engine.busy:
+            self.panel.set_mode('idle')
+
+    def _base_mode(self):
+        return 'working' if self.engine.busy else 'idle'
+
+    def _engine_state(self, state):
+        if state == 'working':
+            self._esc_timer.start()
+            if not self.recorder.active:
+                self.panel.set_mode('working')
+        else:
+            if not self.call:
+                self._esc_timer.stop()
+            if self.call:
+                self.panel.set_status('')
+                self.panel.set_mode('listening')
+            elif not self.recorder.active and self.panel.mode != 'thinking':
+                self.panel.set_mode('idle')
+
+    def _say(self, text):
+        if self.cfg.get('speak') and not self.call:      # in a call the speech model does the talking
+            self.speaker.say(text)
+
+    def _task_finished(self, _task_id, status, _reply):
+        call_id = self._screen_calls.pop(_task_id, None)
+        if call_id and self.call:
+            # What the working loop has to tell is already on the screen. The speech model only gets it for its
+            # records; asking it to repeat the answer cost about a second and changed nothing.
+            shown = f'Dem Nutzer bereits angezeigt: {_reply}' if _reply else 'ok'
+            self.call.tool_result(call_id, shown if status == 'fertig' else f'{status}: {_reply}', respond=False)
+        if status == 'gestoppt':
+            self.panel.show_notice('Gestoppt', 3)
+        if self.log_window and self.log_window.isVisible():
+            self.log_window.reload()
+
+    def _logged(self, kind, text):
+        if self.log_window and self.log_window.isVisible():
+            self.log_window.append(kind, text)
+
+    def _escape(self):
+        if self.call:
+            self.panel.close_composer()
+        elif self.recorder.active:
+            self.recorder.stop(cancel=True)
+        else:
+            self.panel.close_composer()
+
+    def _poll_escape(self):
+        """Esc pressed twice within 0.6 s stops the task, wherever the keyboard focus is."""
+        down = control.key_down(0x1B)
+        if down and not self._esc_was_down:
+            now = time.time()
+            if now - self._esc_at < 0.6:
+                self.stop()
+            self._esc_at = now
+        self._esc_was_down = down
+
+    def _remember_position(self, x, y):
+        self.cfg['panel_pos'] = [x, y]
+        config.save(self.cfg)
+
+    # ---- voice --------------------------------------------------------------
+    def toggle_voice(self):
+        if self.call:                                # during a session the microphone button mutes and unmutes
+            self.call.muted = not self.call.muted
+            self.panel.set_status('Stumm' if self.call.muted else '')
+            return
+        if self.cfg.get('voice_mode', 'live') == 'live' and not self.recorder.active and self.start_call():
+            return
+        self._dictate()                              # no live session possible: record one request instead
+
+    # ---- live call ----------------------------------------------------------
+    def _new_call(self):
+        return realtime.LiveCall(self.cfg, microphone=realtime.Microphone(voice._device_index(self.cfg.get('mic_device', ''))),
+                                 player=realtime.Player() if self.cfg.get('live_speech') else None)
+
+    def start_call(self):
+        """Open a live voice call. Falls back to one-shot dictation when the speech model is not available."""
+        self.cfg['_memory'] = self.brain.recall('') if self.cfg.get('use_memory', True) else []
+        call = self._call_factory()
+        call.state.connect(self._call_state)
+        call.level.connect(self.panel.set_level)
+        call.said.connect(self._show_reply)
+        call.heard.connect(self._user_spoke)
+        call.interrupted.connect(lambda: self.store.log('hinweis', 'Iris wurde unterbrochen'))
+        call.tool_called.connect(self._call_tool)
+        call.failed.connect(self._call_failed)
+        call.closed.connect(self._call_closed)
+        self.call = call
+        self.speaker.hush()
+        if not call.start():
+            self.call = None
+            return False
+        self.store.log('sitzung', 'gestartet')
+        if self.cfg.get('cues'):
+            voice.play_cue('start')
+        self._esc_timer.start()
+        return True
+
+    def _show_reply(self, text):
+        """A question stays until the user reacts; plain information leaves by itself after a while."""
+        self.panel.show_notice(text, 0 if text.rstrip().endswith('?') else 12)
+
+    def _user_spoke(self, text):
+        self.store.log('gehört', text)
+        if self.panel.notice.rstrip().endswith('?'):
+            self.panel.show_notice('')               # the user has reacted to the question: it has done its job
+
+    def end_call(self):
+        if self.call:
+            self.call.end()
+
+    def _call_state(self, state):
+        if not self.call or self.engine.busy:
+            return
+        if state in ('connecting', 'listening', 'speaking'):
+            self.panel.set_status('Stumm' if self.call.muted and state == 'listening' else
+                                  {'connecting': 'Verbinde …', 'speaking': 'Iris spricht'}.get(state, ''))
+            self.panel.set_mode('listening')
+
+    def _call_failed(self, why):
+        self.panel.show_notice(why, 10)
+        self.store.log('fehler', why)
+
+    def _call_closed(self):
+        if self.cfg.get('cues'):
+            voice.play_cue('end')
+        self.call, self._screen_calls = None, {}
+        self.cfg.pop('_memory', None)
+        self.store.log('sitzung', 'beendet')
+        if not self.engine.busy:
+            self._esc_timer.stop()
+            self.panel.set_mode('idle')
+
+    def _call_tool(self, name, args, call_id):
+        self.store.log('werkzeug', f'{name} {args}')
+        if name != 'ignore':
+            self.panel.show_notice('')               # Iris moves on: what she wrote before is no longer current
+        if name == 'screen' and args.get('task'):
+            if self.engine.busy and self._screen_calls:
+                # Spoken while Iris is working: a course correction for the running task, not a new one.
+                self.engine.steer(args['task'])
+                self.call.tool_result(call_id, 'übernommen, die laufende Aufgabe wird angepasst', respond=False)
+            else:
+                self._screen_calls[self.engine.submit(args['task'], True, args.get('title', ''))] = call_id
+        elif name == 'act' and args.get('commands'):
+            self.engine.act(args['commands'], lambda result: self._acted.emit(call_id, result))
+        elif name == 'vault' and args.get('query'):
+            self.call.tool_result(call_id, self.vault.answer(args['query']))
+        elif name == 'vault_note' and args.get('title') and args.get('text'):
+            try:
+                self.call.tool_result(call_id, f"gespeichert als {self.vault.add_note(args['title'], args['text']).name}", respond=False)
+            except OSError as e:
+                self.call.tool_result(call_id, f'nicht gespeichert: {e}')
+        elif name == 'remember' and args.get('text'):
+            self.brain.remember(args['text'])
+            self.call.tool_result(call_id, 'ok', respond=False)
+        elif name == 'stop':
+            self.engine.stop()
+            self.call.tool_result(call_id, 'gestoppt', respond=False)
+        elif name == 'pause':
+            self.call.tool_result(call_id, 'angehalten' if self.engine.pause() else 'es läuft gerade nichts', respond=False)
+        elif name == 'resume':
+            self.call.tool_result(call_id, 'läuft weiter' if self.engine.resume() else 'es war nichts angehalten', respond=False)
+        elif name == 'pace' and args.get('speed'):
+            self.engine.set_pace(args['speed'])
+            self.call.tool_result(call_id, 'ok', respond=False)
+        else:
+            self.call.tool_result(call_id, 'unbekanntes Werkzeug oder fehlende Angaben')
+
+    # ---- dictation (one request per recording) ---------------------------------
+    def _dictate(self):
+        if self.recorder.active:
+            self.recorder.stop()
+            return
+        if self.recorder.start(self.cfg['voice_max_seconds'], self.cfg['voice_silence_ms'], self.cfg.get('mic_device', ''),
+                               self.cfg.get('voice_wait_seconds', 8)):
+            self.speaker.hush()
+            if self.cfg.get('cues'):
+                voice.play_cue('start')
+            self.panel.set_status('')
+            self.panel.set_mode('listening')
+
+    def _recorded(self, wav_path):
+        if self.cfg.get('cues'):
+            voice.play_cue('end')
+        if not wav_path:
+            self.panel.set_mode(self._base_mode())
+            if not self.panel.notice and not self.recorder._cancelled:
+                self.panel.show_notice('Ich habe nichts gehört.', 5)
+            return
+        self.panel.set_mode('thinking')
+        language = self.cfg.get('language', 'de-CH')
+
+        def work():
+            try:
+                text = self.transcriber(wav_path, language)
+            except Exception:                    # network or recogniser failure counts as "not understood"
+                text = ''
+            self._transcribed.emit(text or '')
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _heard(self, text):
+        self.panel.set_mode(self._base_mode())
+        if text:
+            self.submit(text, voice_input=True)
+        else:
+            self.panel.show_notice('Ich habe dich nicht verstanden.', 5)
+
+    # ---- windows ------------------------------------------------------------
+    def open_settings(self):
+        self.settings = SettingsWindow(self.cfg, self.store, self.brain)
+        self.settings.saved.connect(self.apply_settings)
+        self.settings.onboarding_requested.connect(self.open_onboarding)
+        self.settings.log_requested.connect(self.open_log)
+        self.settings.show()
+        self.settings.raise_()
+        self.settings.activateWindow()
+        return self.settings
+
+    def apply_settings(self, new):
+        autostart_changed = bool(new.get('autostart')) != bool(self.cfg.get('autostart'))
+        language_changed = new.get('ui_language', 'en') != self.cfg.get('ui_language', 'en')
+        self.cfg.clear()
+        self.cfg.update(new)                     # same dict object the engine reads
+        config.save(self.cfg)
+        i18n.set_language(self.cfg.get('ui_language', 'en'))
+        if self.cfg.get('theme', 'blue') != theme.NAME:
+            theme.apply(self.cfg.get('theme', 'blue'))
+            self.panel.update()
+            self.qt.setWindowIcon(art.app_icon())
+            if self.tray:
+                self.tray.setIcon(art.app_icon())
+        if language_changed and self.tray:
+            self.tray.hide()
+            self._build_tray()                       # menu texts in the new language
+        self._bind_hotkeys()
+        self.panel.keep_focus, self.panel.show_cloud = self.cfg['keep_focus'], self.cfg['show_cloud']
+        self.panel.set_mode(self.panel.mode)
+        self._cover_display()
+        self._apply_capture_visibility()
+        self.vault.folder = pathlib.Path(self.cfg['vault_dir']) if self.cfg.get('vault_dir') else None
+        self.brain.enabled, self.brain.mode = self.cfg.get('use_memory', True), self.cfg.get('memory_engine', 'mem0')
+        self.brain.warm()
+        if autostart_changed:
+            set_autostart(bool(self.cfg.get('autostart')))
+        if self.settings and self.messages:
+            self.settings.message.setStyleSheet('color: #FFB0B8;')
+            self.settings.message.setText(' '.join(self.messages))
+
+    def open_log(self):
+        self.log_window = LogWindow(self.store)
+        self.log_window.show()
+        self.log_window.raise_()
+        return self.log_window
+
+    def open_onboarding(self):
+        self.intro = Onboarding(self.cfg)
+        self.intro.finished.connect(lambda chosen: self.apply_settings(dict(self.cfg, **chosen)))
+        self.intro.practice.connect(self.submit)
+        self.intro.show()
+        self.intro.raise_()
+        return self.intro
+
+    def shutdown(self):
+        self.end_call()
+        self.stop()
+        self._esc_timer.stop()
+        self.hotkeys.clear_all()
+        self.qt.removeNativeEventFilter(self.hotkeys)
+        if self.tray:
+            self.tray.hide()
+        for window in (self.settings, self.log_window, self.intro, self.overlay, self.panel):
+            if window:
+                window.close()
+        deadline = time.time() + 5
+        while self.engine.busy and time.time() < deadline:      # let the worker write its last rows
+            time.sleep(0.05)
+        self.brain.close()
+        self.store.close()
+
+    def quit(self):
+        self.shutdown()
+        self.qt.quit()
