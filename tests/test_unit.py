@@ -1,5 +1,5 @@
 """Fast checks of the parts without a window."""
-import json, sys
+import json, os, sys
 
 import pytest
 
@@ -528,3 +528,21 @@ def test_uninstall_cleanup_keeps_trying_and_spares_a_new_install(setup_program, 
         assert (target / 'app.exe').read_bytes() == b'new'
     finally:
         subprocess.run(['taskkill', '/PID', str(job.pid), '/T', '/F'], capture_output=True, creationflags=0x08000000)
+
+
+def test_the_screen_in_words_looks_past_a_window_of_iris_itself(qt, monkeypatch):
+    """After a typed request Iris's own window can still be the one in front: the program below it is what counts."""
+    import ctypes
+    from PySide6.QtWidgets import QWidget
+    from iris import sight
+    own = QWidget()
+    own.setWindowTitle('Iris eigenes Fenster')
+    own.show()
+    try:
+        monkeypatch.setattr(ctypes.windll.user32, 'GetForegroundWindow', lambda: int(own.winId()))
+        front = sight._windows()[0]
+        pid = ctypes.c_ulong()
+        ctypes.windll.user32.GetWindowThreadProcessId(front, ctypes.byref(pid))
+        assert front and pid.value != os.getpid()
+    finally:
+        own.close()

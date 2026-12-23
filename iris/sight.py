@@ -7,6 +7,7 @@ to click, in the pixels of the screenshot the model would otherwise have seen, s
 What has neither a name nor text (a drawing, a photo, an unlabelled icon inside a web page) stays invisible this way.
 """
 import asyncio, ctypes, os, threading
+from ctypes import wintypes
 
 _KINDS = {50000: 'button', 50031: 'button', 50002: 'checkbox', 50003: 'choice', 50004: 'field', 50005: 'link',
           50007: 'item', 50011: 'menu item', 50013: 'option', 50019: 'tab', 50024: 'tree item', 50030: 'text area'}
@@ -15,9 +16,30 @@ _NAME, _KIND, _RECT, _OFFSCREEN, _PROCESS = 30005, 30003, 30001, 30022, 30002
 _MOST = 320
 
 
+def _ours(hwnd):
+    pid = ctypes.c_ulong()
+    ctypes.windll.user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    return pid.value == os.getpid()
+
+
 def _windows():
+    """The window the user works in, and the taskbar. A window of Iris itself never counts (after a typed request it can
+    still be the one in front): asking ourselves teaches nothing and can block, so the top-most window of another
+    program stands in."""
     user32 = ctypes.windll.user32
-    return user32.GetForegroundWindow(), user32.FindWindowW('Shell_TrayWnd', None)
+    front = user32.GetForegroundWindow()
+    if front and _ours(front):
+        below = []
+
+        def each(hwnd, _):
+            if (user32.IsWindowVisible(hwnd) and not user32.IsIconic(hwnd) and user32.GetWindowTextLengthW(hwnd)
+                    and not user32.GetWindow(hwnd, 4) and not _ours(hwnd)):
+                below.append(hwnd)
+            return not below
+
+        user32.EnumWindows(ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)(each), 0)
+        front = below[0] if below else 0
+    return front, user32.FindWindowW('Shell_TrayWnd', None)
 
 
 def _controls(shot, out):
