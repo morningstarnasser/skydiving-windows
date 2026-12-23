@@ -155,6 +155,18 @@ def _newest_codex(routes):
     return max(best)[1] if best else ''
 
 
+def best_route(routes):
+    """The route to work with when the chosen one is gone: the newest of the default family, else a comparable one.
+
+    Order: newest codex/gpt-N-sol, newest Claude Sonnet, newest Claude Opus, newest OpenAI gpt model, else the first offered.
+    """
+    def newest(pattern):
+        found = [(float(m.group(1).replace('-', '.')), r) for r in routes if (m := re.fullmatch(pattern, r))]
+        return max(found)[1] if found else ''
+    return (_newest_codex(routes) or newest(r'claude/claude-sonnet-(\d+(?:-\d)?)') or newest(r'claude/claude-opus-(\d+(?:-\d)?)')
+            or newest(r'(?:openai/)?gpt-(\d+(?:\.\d+)?)(?:-[a-z]+)?') or (routes[0] if routes else ''))
+
+
 def resolve_model(cfg, agent_id, max_age=60):
     """Chosen model if the agent still offers it; otherwise a current replacement.
 
@@ -167,7 +179,8 @@ def resolve_model(cfg, agent_id, max_age=60):
     offered = model_choices(agent_id, max_age)
     if not offered or chosen in offered:
         return chosen, ''
-    replacement = _newest_codex(offered) if agent_id in ('codex', 'direct') else (offered[0] if agent_id == 'ollama' else '')
+    replacement = (best_route(offered) if agent_id == 'direct' else _newest_codex(offered) if agent_id == 'codex'
+                   else (offered[0] if agent_id == 'ollama' else ''))
     return replacement, f'Modell {chosen} gibt es nicht mehr, nehme {replacement or "das Standardmodell"}'
 
 
@@ -336,7 +349,7 @@ class AgentRun:
         if self.image:
             data = base64.b64encode(pathlib.Path(self.image).read_bytes()).decode()
             content.append({'type': 'image_url', 'image_url': {'url': 'data:image/jpeg;base64,' + data}})
-        body = {'model': self.model or next(iter(proxy_routes(max_age=600)), ''), 'stream': True,
+        body = {'model': self.model or best_route(proxy_routes(max_age=600)), 'stream': True,
                 'messages': [{'role': 'user', 'content': content}]}
         effort = self.cfg.get('direct_effort', 'low')
         if effort and 'gpt' in body['model']:

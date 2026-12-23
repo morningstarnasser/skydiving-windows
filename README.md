@@ -215,7 +215,7 @@ Read this before you use it on a PC with sensitive data.
 ## Tests
 
 ```
-python -m pytest                 # 125 tests, about a minute
+python -m pytest                 # 128 tests, about a minute
 python -m pytest -m live         # real agents; needs their sign-ins and network
 python tests/render_shots.py     # every view as PNG into data/shots
 python tools/make_media.py       # regenerate docs/card.png and docs/demo.gif

@@ -56,7 +56,7 @@ class Brain:
                 self.dir.mkdir(parents=True, exist_ok=True)
                 base, key = proxy
                 self._mem = Memory.from_config({
-                    'llm': {'provider': 'openai', 'config': {'model': next(iter(agents.proxy_routes(max_age=600)), 'gpt-4o-mini'), 'api_key': key,
+                    'llm': {'provider': 'openai', 'config': {'model': agents.best_route(agents.proxy_routes(max_age=600)) or 'gpt-4o-mini', 'api_key': key,
                                                              'openai_base_url': base, 'temperature': 0}},
                     'embedder': {'provider': 'openai', 'config': {'model': EMBED_MODEL, 'api_key': 'ollama',
                                                                   'openai_base_url': agents.OLLAMA_URL + '/v1',

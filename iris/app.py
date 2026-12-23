@@ -155,7 +155,9 @@ class IrisApp(QObject):
     # ---- actions ------------------------------------------------------------
     def toggle_composer(self):
         """The shortcut starts a session (composer open, listening at once) and the same shortcut ends it."""
-        if self.call:
+        if self.call and not self.panel.is_open:
+            self.panel.open_composer()                 # session running, composer folded away: bring it back to type
+        elif self.call:
             self.end_call()
             self.panel.close_composer()
         elif self.panel.is_open:
@@ -195,6 +197,10 @@ class IrisApp(QObject):
             self._esc_timer.start()
             if not self.recorder.active:
                 self.panel.set_mode('working')
+            if self.panel.is_open:
+                # Work begins: the composer folds back into the cloud, which shows what is being done and lets the
+                # pointer fly out. It also hands the keyboard back to the program being worked in.
+                self.panel.close_composer()
         else:
             if not self.call:
                 self._esc_timer.stop()

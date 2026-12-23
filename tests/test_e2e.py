@@ -337,6 +337,17 @@ def test_touching_the_mouse_during_the_review_pause_cancels_the_click(iris):
     assert 'the user objected during the review pause' in iris.prompts()[1]
 
 
+def test_composer_folds_into_the_cloud_when_work_begins(iris):
+    iris.plan({'text': '@done', 'sleep': 3})
+    app = iris.start()
+    app.panel.open_composer()
+    wait_until(lambda: app.panel.is_open, 3, 'composer open')
+    app.submit('dauert kurz')
+    wait_until(lambda: app.panel.mode == 'working', 5, 'work to begin')
+    assert not app.panel.is_open and app.panel.isVisible(), 'while Iris works only the cloud with its status is shown'
+    wait_until(lambda: idle(app), 10, 'task to finish')
+
+
 # ---- stopping -------------------------------------------------------------------
 
 def _alive(pid):

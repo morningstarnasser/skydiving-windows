@@ -308,3 +308,13 @@ def test_close_and_switch_are_commands_and_close_needs_no_name():
     found, _text, errors = commands.parse('@close brave\n@close\n@switch Snake')
     assert not errors and [(c.verb, c.args['text']) for c in found] == [('close', 'brave'), ('close', ''), ('switch', 'Snake')]
     assert all(c.is_action for c in found)
+
+
+def test_when_the_chosen_model_family_is_gone_a_comparable_route_takes_over(monkeypatch):
+    offered = ['claude/claude-haiku-5-5', 'claude/claude-opus-5-6', 'claude/claude-sonnet-5', 'claude/claude-sonnet-5-6', 'cline/glm-5.3']
+    monkeypatch.setattr(agents, 'model_choices', lambda agent, max_age=0: offered)
+    model, note = agents.resolve_model({'models': {'direct': 'codex/gpt-6.2-sol'}}, 'direct')
+    assert model == 'claude/claude-sonnet-5-6' and 'codex/gpt-6.2-sol' in note
+    assert agents.best_route(offered + ['codex/gpt-7-sol']) == 'codex/gpt-7-sol'
+    assert agents.best_route(['claude/claude-opus-5', 'cline/x']) == 'claude/claude-opus-5' and agents.best_route(['cline/x']) == 'cline/x'
+    assert agents.best_route([]) == ''
