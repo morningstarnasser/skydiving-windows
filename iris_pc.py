@@ -6,13 +6,18 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 def smoke():
     """Print what Iris finds on this PC, without opening a window."""
-    from iris import agents, capture, config, voice
+    from iris import agents, capture, config, sight, voice
+    if sys.stdout is None:                              # the installed program has no console: leave the report as a file
+        sys.stdout = open(config.data_dir() / 'smoke.txt', 'w', encoding='utf-8')
     print('config:', config.path())
     for a in agents.detect(refresh=True, cfg=config.load()):
         print(f"  {a['id']:7} {'angemeldet' if a['logged_in'] else 'fehlt':11} {a['exe']}")
     print('Bildschirme:', [(d['width'], d['height'], d['primary']) for d in capture.displays()])
     shot = capture.grab(config.session_dir() / 'screen.jpg')
     print('Screenshot:', shot.path, f'{shot.width}x{shot.height}', f'Faktor {shot.scale:.2f}')
+    words = sight.describe(shot)
+    print('Bildschirm als Text:', words.count(' "'), 'Einträge,', 'Bedienelemente' if 'Controls of' in words else 'keine Bedienelemente,',
+          'Texterkennung' if 'Text readable' in words else 'keine Texterkennung')
     print('Mikrofone:', voice.mic_devices()[:4])
 
 

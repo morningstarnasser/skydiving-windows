@@ -349,7 +349,8 @@ class _Nvidia:
     """A small stand-in for NVIDIA's API: a list that changes, one model that sees, one that does not, one that is down."""
     def __init__(self):
         import http.server, threading
-        self.names, self.asked = ['a/sees', 'b/text-only', 'c/down', 'nvidia/some-embed-1b'], []
+        self.names = ['a/sees', 'b/text-only', 'c/down', 'e/gone', 'f/silent', 'nvidia/some-embed-1b']
+        self.asked, self.bodies, self.reply = [], [], '@done'            # c/down: built for pictures, which are refused
         outer = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -364,10 +365,15 @@ class _Nvidia:
             def do_POST(self):
                 body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
                 outer.asked.append(body['model'])
-                if 'text-only' in body['model']: return self.answer(400, b'{}')
-                if 'down' in body['model']: return self.answer(503, b'{}')
+                outer.bodies.append(body)
+                picture = 'image_url' in json.dumps(body['messages'])
+                if 'gone' in body['model']: return self.answer(404, b'{}')
+                if 'silent' in body['model']: return self.answer(503, b'{}')
+                if 'text-only' in body['model'] and picture: return self.answer(400, b'{}')
+                if 'down' in body['model'] and picture: return self.answer(503, b'{}')
                 if body.get('stream'):
-                    return self.answer(200, b'data: {"choices":[{"delta":{"content":"@done"}}]}\n\ndata: [DONE]\n\n', 'text/event-stream')
+                    piece = json.dumps({'choices': [{'delta': {'content': outer.reply}}]})
+                    return self.answer(200, f'data: {piece}\n\ndata: [DONE]\n\n'.encode(), 'text/event-stream')
                 self.answer(200, b'{"choices":[{"message":{"content":"ok"}}]}')
         self.server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
@@ -378,13 +384,77 @@ def test_nvidia_models_are_fetched_live_and_tried_for_pictures(monkeypatch):
     api = _Nvidia()
     monkeypatch.setattr(agents, '_nvidia', lambda: (api.base, 'k'))
     assert agents.nvidia_pick() == 'a/sees'
-    assert agents.model_choices('nvidia') == ['a/sees', 'c/down'], 'no embeddings, nothing that cannot see'
+    assert agents.model_choices('nvidia') == ['a/sees', 'c/down', 'b/text-only', 'f/silent'], 'best first; nothing closed to us'
+    assert [agents.nvidia_state(n) for n in ('a/sees', 'b/text-only', 'c/down', 'e/gone', 'f/silent')] == ['yes', 'text', 'words', 'no', 'down']
+    assert agents.takes_pictures('nvidia', 'a/sees') and not agents.takes_pictures('nvidia', 'c/down') and agents.takes_pictures('direct', 'x')
     run = agents.AgentRun('nvidia', 'x')
     assert run.run(5) == (0, '@done') and api.asked[-1] == 'a/sees'
     api.names = ['c/down', 'd/new-sees']                       # one model gone, a new one there
     assert set(agents.model_choices('nvidia')) == {'c/down', 'd/new-sees'}
     assert agents.nvidia_pick() == 'd/new-sees', 'waits for a check that is already running'
+    api.names = ['b/text-only', 'c/down', 'f/silent']          # NVIDIA takes no pictures at all
+    agents._lists.pop('nvidia', None)
+    assert agents.nvidia_pick() == 'c/down', 'a model built for pictures comes before one that only knows text'
     api.server.shutdown()
+
+
+def test_a_model_that_gets_no_picture_is_handed_the_screen_in_words(iris, monkeypatch):
+    from iris import sight
+    api = _Nvidia()
+    api.names, api.reply = ['c/down'], '@click 40,30\n@done'
+    monkeypatch.setattr(agents, '_nvidia', lambda: (api.base, 'k'))
+    monkeypatch.setattr(sight, 'describe', lambda shot: 'THE SCREEN IN WORDS\nbutton "OK" 40,30')
+    app = iris.start(agent='nvidia', auto_fallback=False)
+    assert iris.run('Drück OK')[3] == 'fertig'
+    sent = api.bodies[-1]['messages'][0]['content']
+    assert [part['type'] for part in sent] == ['text'], 'no picture goes to a model that refuses pictures'
+    assert 'button "OK" 40,30' in sent[0]['text'] and 'screenshot is attached' not in sent[0]['text']
+    assert any(event[0] == 'click' for event in iris.input.calls), iris.input.calls
+    assert any('Bildschirm als Text' in str(row) for row in app.store.logs())
+
+    agents._sees.clear()
+    api.names = ['a/sees', 'c/down']                           # pictures work again: back to the screenshot, by itself
+    agents._lists.pop('nvidia', None)
+    assert iris.run('Drück OK')[3] == 'fertig'
+    sent = api.bodies[-1]
+    assert sent['model'] == 'a/sees' and [part['type'] for part in sent['messages'][0]['content']] == ['text', 'image_url']
+    assert 'screenshot is attached' in sent['messages'][0]['content'][0]['text']
+    api.server.shutdown()
+
+
+def test_the_screen_in_words_names_a_real_button_and_reads_real_text(tmp_path, monkeypatch):
+    """A real window of another program: its button is found by name, its label is read, both where they really are."""
+    import ctypes, subprocess, time
+    pytest.importorskip('comtypes')
+    pytest.importorskip('winrt.windows.media.ocr')
+    from iris import sight
+    window = subprocess.Popen([sys.executable, '-c', (
+        'import sys\nfrom PySide6.QtWidgets import *\nfrom PySide6.QtCore import Qt\na = QApplication(sys.argv)\n'
+        'w = QWidget(); w.setWindowTitle("Iris Sichttest"); w.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint)\n'
+        'w.setStyleSheet("background: white; color: black; font-size: 22px")\n'
+        'box = QVBoxLayout(w); box.addWidget(QLabel("Kontostand Sichttest")); box.addWidget(QPushButton("Absenden"))\n'
+        'w.setGeometry(300, 300, 460, 170); w.show(); a.exec()')])
+    try:
+        user32, hwnd, deadline = ctypes.windll.user32, 0, time.time() + 15
+        while not hwnd and time.time() < deadline:
+            time.sleep(.1)
+            hwnd = user32.FindWindowW(None, 'Iris Sichttest')
+        assert hwnd, 'the test window did not open'
+        time.sleep(.6)
+        monkeypatch.setattr(sight, '_windows', lambda: (hwnd,))
+        shot = capture.grab(tmp_path / 'screen.jpg')
+        box = ctypes.wintypes.RECT()
+        user32.GetWindowRect(hwnd, ctypes.byref(box))
+        (left, top), (right, bottom) = shot.to_picture(box.left, box.top), shot.to_picture(box.right, box.bottom)
+        inside = lambda line: left < int(line.rsplit(' ', 1)[1].split(',')[0]) < right and top < int(line.rsplit(',', 1)[1]) < bottom
+        words = sight.describe(shot).splitlines()
+        button = [line for line in words if line.startswith('button "Absenden"')]
+        assert button and inside(button[0]), words[:12]
+        label = [line for line in words if line.startswith('"') and 'Sichttest' in line]
+        assert label and inside(label[0]), [line for line in words if line.startswith('"')][:40]
+        assert int(label[0].rsplit(',', 1)[1]) < int(button[0].rsplit(',', 1)[1]), 'the label sits above the button'
+    finally:
+        window.kill()
 
 
 def test_nvidia_without_a_key_is_shown_as_not_set_up(monkeypatch):

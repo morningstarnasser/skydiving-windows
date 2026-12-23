@@ -136,7 +136,7 @@ The app needs at least one model that can read images.
 
 Then pick a vision-capable model from the list under Settings → Agents. The choice takes effect at once. "Automatic" always uses the newest suitable model. The list is fetched from the API every time the settings open and once a minute after that; models that disappear upstream leave the list, new ones appear. If the chosen model is gone, the newest of the same family takes over.
 
-**NVIDIA (NIM).** Set `NVIDIA_API_KEY`, or put the key into `%USERPROFILE%\.config\nvidia\api.key`. The model list is fetched live. NVIDIA does not say which models accept pictures, so the app tries each new one once with a tiny blue square; models that cannot see are left out, and models that are down at the moment are marked. "Automatic" uses the fastest one that takes pictures. How precisely these models click has not been measured: at the time of release NVIDIA rejected every picture request with a temporary error.
+**NVIDIA (NIM).** Set `NVIDIA_API_KEY`, or put the key into `%USERPROFILE%\.config\nvidia\api.key`. The model list is fetched live. NVIDIA does not say which models accept pictures, so the app tries each new one once, with a tiny blue square and, if that is refused, with text alone. A model that answers text but gets no picture is still usable: the app then hands it **the screen in words** instead of the screenshot, namely the controls of the window in front and of the taskbar with their names (UI Automation) and every readable line on screen (Windows' own text recognition), each with the point to click. Describing the screen takes about a third of a second. "Automatic" uses the fastest model that takes pictures, otherwise the fastest that answers text, preferring models built for pictures; pictures are used again by themselves once NVIDIA accepts them. Measured on 23 December 2026, while NVIDIA refused every picture: Nemotron 3 Nano Omni and Nemotron 3.5 Super VL named the exact point of taskbar buttons and read the clock correctly, at 2 to 10 seconds per step. What has neither a name nor text (a drawing, a photo, an unlabelled icon inside a web page) is invisible this way, and whole tasks driven by the real pointer have not been measured with it.
 
 **Command-line agents.** If `codex`, `claude`, `agy`, `kimi` or `gemini` are installed and signed in, the app finds them and lists them under Settings → Agents. They take about ten seconds per step because each step starts the tool anew.
 
@@ -217,7 +217,7 @@ Read this before you use it on a PC with sensitive data.
 ## Tests
 
 ```
-python -m pytest                 # 136 tests, about a minute
+python -m pytest                 # 138 tests, about a minute
 python -m pytest -m live         # real agents; needs their sign-ins and network
 python tests/render_shots.py     # every view as PNG into data/shots
 python tools/make_media.py       # regenerate docs/card.png and docs/demo.gif
@@ -238,6 +238,7 @@ iris/realtime.py      voice session with the realtime speech model
 iris/agents.py        finding agents, model lists, running and cancelling a turn
 iris/control.py       SendInput, input hooks, opening programs, foreground handling
 iris/capture.py       screen capture across monitors, coordinate mapping
+iris/sight.py         the screen in words, for models that get no picture
 iris/voice.py         single-request recording, transcription, cue tones, speech
 iris/brain.py         long-term memory on mem0
 iris/vault.py         look-ups and new notes in a notes folder

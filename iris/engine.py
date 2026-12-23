@@ -1,8 +1,10 @@
 """The working loop: screenshot -> agent -> commands -> fresh screenshot, until the task is done."""
 import collections, json, os, queue, shutil, threading, time
 from PySide6.QtCore import QObject, Signal
-from . import agents, capture, commands, config, control
+from . import agents, capture, commands, config, control, sight
 from .i18n import t
+
+ATTACHED = 'The screenshot is attached; it is also the file screen.jpg in the current directory.'
 
 RULES = '''You are Iris, an assistant that operates this Windows PC for its user by voice and text.
 You receive the user's request and a screenshot of their screen ({w}x{h} pixels, origin top-left){where}.
@@ -122,7 +124,7 @@ class Engine(QObject):
         self._amend, self._steered, self.current = [], False, None
         self._effort, self._limit_hit = 'low', ''
         self._titles, self._said, self._doing, self._hold = {}, {}, '', threading.Event()
-        self._words = ''
+        self._words, self._words_of = '', {}              # what the user said; the screen in words, per screenshot
         self._memories = []
 
     # ---- public -----------------------------------------------------------
@@ -271,7 +273,7 @@ class Engine(QObject):
                 where = f'. The pointer is at {px:.0f},{py:.0f}'
         parts = [RULES.format(w=shot.width if shot else 0, h=shot.height if shot else 0, where=where)]
         if shot:
-            parts.append('The screenshot is attached; it is also the file screen.jpg in the current directory.')
+            parts.append(ATTACHED)
         else:
             parts.append('No screenshot is available for this turn.')
         if not self.cfg.get('do_actions', True):
@@ -328,8 +330,15 @@ class Engine(QObject):
             if agent_id == 'codex' and i and agents.limited('codex/'):
                 i += 1                                     # a stand-in on the same used-up account would only cost time
                 continue
-            model = model or None
-            self._run = agents.AgentRun(agent_id, prompt, model, shot.path if shot else None, sess,
+            model = model or (agents.nvidia_pick() if agent_id == 'nvidia' else None) or None
+            words = ''
+            if shot and not agents.takes_pictures(agent_id, model):
+                if shot.path not in self._words_of:           # one description per screenshot, however many models try it
+                    self._words_of = {shot.path: sight.describe(shot)}
+                    self._log('hinweis', f'{model} bekommt kein Bild: Bildschirm als Text übergeben', task_id)
+                words = self._words_of[shot.path]
+            self._run = agents.AgentRun(agent_id, prompt.replace(ATTACHED, words) if words else prompt, model,
+                                        shot.path if shot and not words else None, sess,
                                         dict(self.cfg, direct_effort=self._effort), on_line=on_line)
             try:
                 rc, reply = self._run.run(self.cfg.get('agent_timeout', 180))
@@ -393,6 +402,7 @@ class Engine(QObject):
             try:
                 shot = capture.grab(sess / 'screen.jpg', self.cfg.get('display', 0),
                                     self.cfg.get('capture_max_px', 1600))
+                self._words_of = {}
             except (OSError, ValueError) as e:
                 shot = None
                 self._log('fehler', f'Bildschirmaufnahme: {e}', task_id)

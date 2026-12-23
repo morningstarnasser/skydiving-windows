@@ -13,7 +13,9 @@ EXCLUDE = ['pandas', 'matplotlib', 'cv2', 'scipy', 'tkinter', 'pytest', 'IPython
 HIDDEN = ['mem0.llms.openai', 'mem0.embeddings.openai', 'mem0.vector_stores.qdrant', 'mem0.configs.llms.openai',
           'mem0.configs.vector_stores.qdrant', 'mem0.configs.embeddings.base', 'mem0.memory.main', 'qdrant_client',
           'qdrant_client.local', 'win32com.client', 'pythoncom', 'pywintypes', 'speech_recognition', 'sounddevice',
-          'PySide6.QtWebSockets', 'PySide6.QtNetwork']
+          'PySide6.QtWebSockets', 'PySide6.QtNetwork', 'winrt.windows.media.ocr', 'winrt.windows.graphics.imaging',
+          'winrt.windows.storage.streams', 'winrt.windows.foundation', 'winrt.windows.foundation.collections',
+          'winrt.windows.globalization']
 
 
 def run(*args):
@@ -27,7 +29,7 @@ def main():
     args = [sys.executable, '-m', 'PyInstaller', '--noconfirm', '--clean', '--windowed', '--name', 'SkydivingWindows',
             '--icon', HERE / 'iris.ico', '--distpath', OUT / 'dist', '--workpath', OUT / 'work', '--specpath', OUT,
             '--collect-data', 'mem0', '--collect-all', '_sounddevice_data', '--collect-data', 'speech_recognition',
-            '--collect-data', 'qdrant_client']
+            '--collect-data', 'qdrant_client', '--collect-submodules', 'comtypes']      # comtypes writes its bindings at run time
     for name in EXCLUDE:
         args += ['--exclude-module', name]
     for name in HIDDEN:

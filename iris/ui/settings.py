@@ -293,11 +293,12 @@ class SettingsWindow(QWidget):
         typed = self._current_model()
         self.model.clear()
         if names:
-            self.model.addItem(t('Automatisch (immer das neueste)') if agent == 'direct' else t('Automatisch (schnellstes, das Bilder annimmt)') if agent == 'nvidia' else t('Standardmodell des Agenten'), '')
+            self.model.addItem(t('Automatisch (immer das neueste)') if agent == 'direct' else t('Automatisch (bestes, das gerade antwortet)') if agent == 'nvidia' else t('Standardmodell des Agenten'), '')
             for name in names:
                 state = agents.nvidia_state(name) if agent == 'nvidia' else 'yes'
                 self.model.addItem(name + (t('   ·   Kontingent aufgebraucht') if agents.limited(name) else
-                                           {'down': t('   ·   nimmt gerade keine Bilder an'), '': t('   ·   wird geprüft')}.get(state, '')), name)
+                                           {'words': t('   ·   ohne Bild, liest den Bildschirm als Text'), 'text': t('   ·   ohne Bild, liest den Bildschirm als Text'),
+                                            'down': t('   ·   antwortet gerade nicht'), '': t('   ·   wird geprüft')}.get(state, '')), name)
         if typed and names and typed not in names and not self._model_typed:
             self.model_note.setText(t('„') + typed + t('“ gibt es nicht mehr und wurde entfernt.'))
             typed = ''

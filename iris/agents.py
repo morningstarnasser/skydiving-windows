@@ -127,31 +127,55 @@ _sees = {}                       # model -> (checked at, 'yes' | 'no' | 'down', 
 _checking = threading.Lock()
 
 
-def check_vision(model, timeout=10):
-    """Ask an NVIDIA model once with a tiny picture: 'yes', 'no' (no pictures, or not open to this account) or 'down'.
-
-    NVIDIA's list does not say which models see, and it changes often. So new ones are tried instead of naming them here.
-    """
-    at, known, _took = _sees.get(model, (0.0, '', 0.0))
-    began = time.time()
-    if known and time.time() - at < (86400 if known != 'down' else 300):
-        return known
-    result = 'down'
+def _nvidia_try(model, content, timeout):
+    """One tiny request: '' when it was answered, else the HTTP status, or 0 when nothing came back."""
     try:
         base, key = _nvidia()
-        body = {'model': model, 'max_tokens': 1, 'messages': [{'role': 'user', 'content': [
-            {'type': 'text', 'text': 'ok?'}, {'type': 'image_url', 'image_url': {'url': 'data:image/png;base64,' + _PIXELS}}]}]}
+        body = {'model': model, 'max_tokens': 1, 'messages': [{'role': 'user', 'content': content}]}
         req = urllib.request.Request(base + '/chat/completions', data=json.dumps(body).encode(),
                                      headers={'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json'})
         with urllib.request.urlopen(req, timeout=timeout) as r:
             r.read()
-        result = 'yes'
+        return ''
     except urllib.error.HTTPError as e:
-        result = 'no' if e.code in (400, 403, 404, 410, 415, 422) else 'down'
+        return e.code
     except (OSError, ValueError, TypeError):
-        pass
+        return 0
+
+
+def check_vision(model, timeout=10):
+    """Try an NVIDIA model once, with a tiny picture and, if that is refused, with text alone.
+
+    'yes'    takes pictures
+    'words'  takes pictures by design, but NVIDIA is refusing them right now: it answers text
+    'text'   never takes pictures, answers text
+    'no'     not open to this account, or no chat model
+    'down'   does not answer
+
+    Iris hands the last two usable kinds the screen in words (see sight.py). NVIDIA's list does not say which models
+    see, and it changes often, so new ones are tried instead of being named here.
+    """
+    at, known, _took = _sees.get(model, (0.0, '', 0.0))
+    if known and time.time() - at < (86400 if known in ('yes', 'no') else 300):
+        return known
+    began = time.time()
+    picture = _nvidia_try(model, [{'type': 'text', 'text': 'ok?'},
+                                  {'type': 'image_url', 'image_url': {'url': 'data:image/png;base64,' + _PIXELS}}], timeout)
+    result = 'yes'
+    if picture != '':
+        result = 'down'
+        if picture:                                         # it answered, with a refusal: is text alone welcome?
+            began = time.time()
+            text = _nvidia_try(model, 'ok?', timeout)
+            refused = picture in (400, 403, 404, 410, 415, 422)
+            result = ('text' if refused else 'words') if text == '' else ('no' if refused else 'down')
     _sees[model] = (time.time(), result, time.time() - began)
     return result
+
+
+def takes_pictures(agent_id, model):
+    """Whether this model can be sent the screenshot. Only NVIDIA models are ever in doubt."""
+    return agent_id != 'nvidia' or not model or check_vision(model) == 'yes'
 
 
 def _check_all(names, wait=False):
@@ -173,24 +197,27 @@ def nvidia_checking():
 
 
 def nvidia_models(max_age=0):
-    """What NVIDIA offers right now, best first: models that see and answer, fastest first, then the unproven ones.
+    """What NVIDIA offers right now, best first: models that see, then those that work from the screen in words
+    (the ones built for pictures first), each group fastest first, then the unproven ones.
 
-    Models known not to take pictures are left out. New names are tried in the background, so the list is there at once.
+    Models that are not open to this account are left out. New names are tried in the background, so the list is there
+    at once.
     """
     names = _fresh('nvidia', _fetch_nvidia_models, max_age)
     if names:
         threading.Thread(target=_check_all, args=(names,), daemon=True).start()
-    rank = {'yes': 0, '': 1, 'down': 2}
+    rank = {'yes': 0, 'words': 1, 'text': 2, '': 3, 'down': 4}
     return sorted((n for n in names if nvidia_state(n) != 'no'),
-                  key=lambda n: (rank[nvidia_state(n)], _sees.get(n, (0, '', 0.0))[2] if nvidia_state(n) == 'yes' else 0, n))
+                  key=lambda n: (rank[nvidia_state(n)], _sees.get(n, (0, '', 0.0))[2] if rank[nvidia_state(n)] < 3 else 0, n))
 
 
 def nvidia_pick():
-    """The model for 'automatic': the fastest one that has just proven to see. '' when none does."""
+    """The model for 'automatic': the fastest one that has just proven to see. While NVIDIA takes no pictures at all,
+    the fastest one that answers text, preferring those built for pictures. '' when none answers."""
     names = _fresh('nvidia', _fetch_nvidia_models, 60)
     if not any(nvidia_state(n) == 'yes' and time.time() - _sees[n][0] < 86400 for n in names):
         _check_all(names, wait=True)
-    return next((n for n in nvidia_models(60) if nvidia_state(n) == 'yes' and not limited(n)), '')
+    return next((n for n in nvidia_models(60) if nvidia_state(n) in ('yes', 'words', 'text') and not limited(n)), '')
 
 
 def _fetch_proxy_routes():
@@ -498,7 +525,7 @@ class AgentRun:
             content.append({'type': 'image_url', 'image_url': {'url': 'data:image/jpeg;base64,' + data}})
         model = self.model or (nvidia_pick() if self.agent_id == 'nvidia' else best_route(proxy_routes(max_age=600)))
         if not model:
-            raise FileNotFoundError('NVIDIA nimmt im Moment bei keinem Modell Bilder an')
+            raise FileNotFoundError('Bei NVIDIA antwortet im Moment kein Modell')
         body = {'model': model, 'stream': True,
                 'messages': [{'role': 'user', 'content': content}]}
         effort = self.cfg.get('direct_effort', 'low')
