@@ -1,0 +1,8 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Question or idea
+    url: https://github.com/morningstarnasser/skydiving-windows/discussions
+    about: Ask how something works or talk through an idea
+  - name: Security problem
+    url: https://github.com/morningstarnasser/skydiving-windows/security/advisories/new
+    about: Report privately, not in a public issue

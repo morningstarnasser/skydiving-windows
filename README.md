@@ -4,6 +4,12 @@
 
 # Skydiving Windows
 
+<p align="center">
+  <a href="https://github.com/morningstarnasser/skydiving-windows/releases/latest"><img src="https://img.shields.io/github/v/release/morningstarnasser/skydiving-windows?label=download" alt="Latest release"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/morningstarnasser/skydiving-windows" alt="MIT licence"></a>
+  <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078D4" alt="Windows 10 and 11">
+</p>
+
 A desktop assistant for Windows that you talk or type to. It looks at your screen, clicks and types for you with a pointer of its own, writes and draws on top of your desktop, and stays quiet unless it has something you need to know.
 
 <p align="center">
@@ -14,8 +20,20 @@ The animation above is rendered by `tools/make_media.py` from the application's 
 
 > **Not affiliated with OpenAI.** This is an independent open-source project. Its behaviour is modelled on what OpenAI has shown publicly of its "Skydive" feature in ChatGPT; it contains no OpenAI code or assets and does not talk to the Skydive service. "Skydive" and "ChatGPT" are OpenAI's names.
 
+## Quick start
+
+1. Download `SkydivingWindows-Setup.exe` from the [latest release](https://github.com/morningstarnasser/skydiving-windows/releases/latest) and run it. No Python and no administrator rights needed.
+2. Give it a model that can read images. You choose where your screen goes:
+   - **Local, no account:** a running [Ollama](https://ollama.com) with a vision model is found automatically, and with it nothing leaves the PC.
+   - **A tool you already use:** a signed-in Codex, Claude Code, Antigravity, Kimi or Gemini command-line tool is found automatically.
+   - **An API key:** any OpenAI-compatible API or NVIDIA (NIM).
+3. Press `Ctrl+Alt+I` and type, for example, "Open the calculator and work out 128 times 7."
+
+The continuous voice session needs an `OPENAI_API_KEY`. Without one you can still type, or dictate one request at a time. Details are in [Install](#install) and [Set up a model](#set-up-a-model); read [Privacy and safety](#privacy-and-safety) before using it on a PC with sensitive data.
+
 ## Contents
 
+- [Quick start](#quick-start)
 - [What it does](#what-it-does)
 - [How it behaves](#how-it-behaves)
 - [How it works](#how-it-works)
@@ -250,6 +268,10 @@ tools/make_media.py   renders the card and the demo animation
 ```
 
 The internal package name is `iris`; that was the project's working title.
+
+## Feedback and contributing
+
+Questions and ideas go to [Discussions](https://github.com/morningstarnasser/skydiving-windows/discussions), bugs to [Issues](https://github.com/morningstarnasser/skydiving-windows/issues). How to run the tests and what a change needs is in [CONTRIBUTING.md](CONTRIBUTING.md); how to report a security problem is in [SECURITY.md](SECURITY.md).
 
 ## Licence
 
