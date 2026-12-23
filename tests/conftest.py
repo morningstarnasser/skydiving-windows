@@ -50,6 +50,9 @@ def known_programs():
     import time
     from iris import agents, control
     agents._limits.clear()
+    agents._sees.clear()
+    agents._lists.pop('nvidia', None)
+    agents._nvidia = lambda: None               # no test talks to NVIDIA unless it says so
     control._apps.update(at=time.time() + 3600, found={'Claude': 'shell:AppsFolder\\Claude!App', 'Orca': 'C:\\x\\Orca.lnk',
                                                        'Visual Studio Code': 'shell:AppsFolder\\VSCode', 'Brave': 'C:\\x\\Brave.lnk'})
 

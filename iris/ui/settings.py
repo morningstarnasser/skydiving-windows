@@ -249,6 +249,8 @@ class SettingsWindow(QWidget):
             radio.setChecked(a['id'] == current)
             radio.toggled.connect(self._agent_changed)
             radio.clicked.connect(lambda _on: self._choice_made())
+            if a['id'] == 'nvidia':
+                radio.setToolTip(t('Schlüssel aus NVIDIA_API_KEY oder der Datei .config/nvidia/api.key im Benutzerordner'))
             self.agent_group.addButton(radio)
             self.agent_box.addWidget(radio)
         self._agent_changed()
@@ -284,12 +286,18 @@ class SettingsWindow(QWidget):
     def _show_models(self, agent, names):
         if agent != self._model_agent:
             return                                  # the user switched agents while the list was loading
+        if self.model.view().isVisible():
+            return                                  # never change the list under the user's hand
+        if agent == 'nvidia' and agents.nvidia_checking():
+            QTimer.singleShot(4000, self, self.refresh_models)      # models are still being tried for pictures
         typed = self._current_model()
         self.model.clear()
         if names:
-            self.model.addItem(t('Automatisch (immer das neueste)') if agent == 'direct' else t('Standardmodell des Agenten'), '')
+            self.model.addItem(t('Automatisch (immer das neueste)') if agent == 'direct' else t('Automatisch (schnellstes, das Bilder annimmt)') if agent == 'nvidia' else t('Standardmodell des Agenten'), '')
             for name in names:
-                self.model.addItem(name + (t('   ·   Kontingent aufgebraucht') if agents.limited(name) else ''), name)
+                state = agents.nvidia_state(name) if agent == 'nvidia' else 'yes'
+                self.model.addItem(name + (t('   ·   Kontingent aufgebraucht') if agents.limited(name) else
+                                           {'down': t('   ·   nimmt gerade keine Bilder an'), '': t('   ·   wird geprüft')}.get(state, '')), name)
         if typed and names and typed not in names and not self._model_typed:
             self.model_note.setText(t('„') + typed + t('“ gibt es nicht mehr und wurde entfernt.'))
             typed = ''

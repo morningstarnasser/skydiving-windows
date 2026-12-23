@@ -9,8 +9,9 @@ HOME = pathlib.Path.home()
 OLLAMA_URL = os.environ.get('IRIS_OLLAMA_URL', 'http://127.0.0.1:11434')
 READ_PROMPT = ('Read the file prompt.md in the current directory and follow it exactly. '
                'Your reply must contain only what that file asks for.')
-ORDER = ['direct', 'codex', 'claude', 'agy', 'kimi', 'gemini', 'ollama', 'custom']
-LABELS = {'direct': 'OpenAI-kompatible API direkt (am schnellsten)', 'codex': 'Codex (Kommandozeile)', 'claude': 'Claude Code', 'agy': 'Gemini über Antigravity (agy)', 'kimi': 'Kimi',
+ORDER = ['direct', 'codex', 'claude', 'agy', 'nvidia', 'kimi', 'gemini', 'ollama', 'custom']
+HTTP = ('direct', 'nvidia')          # spoken to over an OpenAI-compatible API, without a command-line program
+LABELS = {'direct': 'OpenAI-kompatible API direkt (am schnellsten)', 'codex': 'Codex (Kommandozeile)', 'claude': 'Claude Code', 'agy': 'Gemini über Antigravity (agy)', 'nvidia': 'NVIDIA (NIM)', 'kimi': 'Kimi',
           'gemini': 'Gemini CLI', 'ollama': 'Lokale Modelle (Ollama)', 'custom': 'Eigener Befehl'}
 _NO_WINDOW = 0x08000000
 _cache = {'at': 0.0, 'list': None}
@@ -53,6 +54,7 @@ def detect(refresh=False, cfg=None):
         add('agy', LABELS['agy'], _find(['agy', 'agy.cmd', 'agy.exe']),
             _exists([HOME / 'AppData' / 'Local' / 'agy', HOME / '.antigravity',
                      HOME / 'AppData' / 'Roaming' / 'Antigravity']))
+        add('nvidia', LABELS['nvidia'], (_nvidia() or (None,))[0], True)
         add('kimi', LABELS['kimi'], _find(['kimi', 'kimi.exe']),
             _exists([HOME / '.kimi-code' / 'config.toml', HOME / '.kimi-code' / 'credentials']))
         add('gemini', LABELS['gemini'], _find(['gemini', 'gemini.cmd']), _exists([HOME / '.gemini']))
@@ -88,6 +90,107 @@ def _proxy():
     key = (os.environ.get('IRIS_API_KEY') or os.environ.get('OPENAI_API_KEY') or '').strip()
     base = (os.environ.get('IRIS_API_BASE') or 'https://api.openai.com/v1').rstrip('/')
     return (base, key) if key else None
+
+
+def _nvidia():
+    """(base URL, key) of NVIDIA's API, or None. Key from NVIDIA_API_KEY or the file ~/.config/nvidia/api.key."""
+    key = os.environ.get('NVIDIA_API_KEY', '').strip()
+    if not key:
+        try:
+            key = (HOME / '.config' / 'nvidia' / 'api.key').read_text(encoding='utf-8').strip()
+        except OSError:
+            return None
+    return ('https://integrate.api.nvidia.com/v1', key) if key else None
+
+
+def endpoint(agent_id):
+    return _nvidia() if agent_id == 'nvidia' else _proxy()
+
+
+# Entries of NVIDIA's list that cannot hold a conversation: embeddings, filters, translation, detectors.
+_NO_CHAT = re.compile(r'embed|guard|safety|nvclip|retriever|translate|detector|starcoder|gliner|decider|decision|rerank|reward|parse|calibration')
+
+
+def _fetch_nvidia_models():
+    try:
+        base, key = _nvidia()
+        req = urllib.request.Request(base + '/models', headers={'Authorization': 'Bearer ' + key})
+        with urllib.request.urlopen(req, timeout=8) as r:
+            return sorted({m['id'] for m in json.load(r).get('data', []) if not _NO_CHAT.search(m['id'])})
+    except (OSError, ValueError, KeyError, TypeError):
+        return []
+
+
+# a small blue square: enough to learn whether a model takes pictures at all
+_PIXELS = 'iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAAUUlEQVR42u3PMQ0AMAgAMJgt3CGaeyo4SFoHzeqJy14cJyAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgILDvAz5hAjOv37NZAAAAAElFTkSuQmCC'
+_sees = {}                       # model -> (checked at, 'yes' | 'no' | 'down', seconds it took)
+_checking = threading.Lock()
+
+
+def check_vision(model, timeout=10):
+    """Ask an NVIDIA model once with a tiny picture: 'yes', 'no' (no pictures, or not open to this account) or 'down'.
+
+    NVIDIA's list does not say which models see, and it changes often. So new ones are tried instead of naming them here.
+    """
+    at, known, _took = _sees.get(model, (0.0, '', 0.0))
+    began = time.time()
+    if known and time.time() - at < (86400 if known != 'down' else 300):
+        return known
+    result = 'down'
+    try:
+        base, key = _nvidia()
+        body = {'model': model, 'max_tokens': 1, 'messages': [{'role': 'user', 'content': [
+            {'type': 'text', 'text': 'ok?'}, {'type': 'image_url', 'image_url': {'url': 'data:image/png;base64,' + _PIXELS}}]}]}
+        req = urllib.request.Request(base + '/chat/completions', data=json.dumps(body).encode(),
+                                     headers={'Authorization': 'Bearer ' + key, 'Content-Type': 'application/json'})
+        with urllib.request.urlopen(req, timeout=timeout) as r:
+            r.read()
+        result = 'yes'
+    except urllib.error.HTTPError as e:
+        result = 'no' if e.code in (400, 403, 404, 410, 415, 422) else 'down'
+    except (OSError, ValueError, TypeError):
+        pass
+    _sees[model] = (time.time(), result, time.time() - began)
+    return result
+
+
+def _check_all(names, wait=False):
+    from concurrent.futures import ThreadPoolExecutor
+    if _checking.acquire(blocking=wait):               # one round at a time; `wait` queues behind a running one
+        try:
+            with ThreadPoolExecutor(5) as pool:
+                list(pool.map(check_vision, names))
+        finally:
+            _checking.release()
+
+
+def nvidia_state(model):
+    return _sees.get(model, (0.0, '', 0.0))[1]
+
+
+def nvidia_checking():
+    return _checking.locked()
+
+
+def nvidia_models(max_age=0):
+    """What NVIDIA offers right now, best first: models that see and answer, fastest first, then the unproven ones.
+
+    Models known not to take pictures are left out. New names are tried in the background, so the list is there at once.
+    """
+    names = _fresh('nvidia', _fetch_nvidia_models, max_age)
+    if names:
+        threading.Thread(target=_check_all, args=(names,), daemon=True).start()
+    rank = {'yes': 0, '': 1, 'down': 2}
+    return sorted((n for n in names if nvidia_state(n) != 'no'),
+                  key=lambda n: (rank[nvidia_state(n)], _sees.get(n, (0, '', 0.0))[2] if nvidia_state(n) == 'yes' else 0, n))
+
+
+def nvidia_pick():
+    """The model for 'automatic': the fastest one that has just proven to see. '' when none does."""
+    names = _fresh('nvidia', _fetch_nvidia_models, 60)
+    if not any(nvidia_state(n) == 'yes' and time.time() - _sees[n][0] < 86400 for n in names):
+        _check_all(names, wait=True)
+    return next((n for n in nvidia_models(60) if nvidia_state(n) == 'yes' and not limited(n)), '')
 
 
 def _fetch_proxy_routes():
@@ -134,6 +237,8 @@ def model_choices(agent_id, max_age=0):
         return _fresh('ollama', ollama_models, max_age)
     if agent_id == 'agy':
         return agy_models(max_age)
+    if agent_id == 'nvidia':
+        return nvidia_models(max_age)
     if agent_id in ('codex', 'direct'):
         return sorted(proxy_routes(max_age), key=lambda r: (not r.startswith('codex/'), r))
     if agent_id == 'claude':
@@ -310,13 +415,13 @@ class AgentRun:
                 self._resp.close()
             except OSError:
                 pass
-            if self.agent_id == 'direct':
+            if self.agent_id in HTTP:
                 _drop_connection()                     # cut the stream in flight
 
     def run(self, timeout=300):
         if self.agent_id == 'ollama':
             return self._run_ollama(timeout)
-        if self.agent_id == 'direct':
+        if self.agent_id in HTTP:
             return self._run_direct(timeout)
         argv, stdin_text = build(self.agent_id, self.prompt, self.model, self.image, self.workdir, self.cfg)
         env = dict(os.environ, IRIS_IMAGE=str(self.image or ''), PYTHONIOENCODING='utf-8')
@@ -381,7 +486,9 @@ class AgentRun:
 
     def _run_direct(self, timeout):
         """One streamed chat completion against the OpenAI-compatible API: no CLI start-up, about two seconds per turn."""
-        proxy = _proxy()
+        proxy = endpoint(self.agent_id)
+        if not proxy and self.agent_id == 'nvidia':
+            raise FileNotFoundError('Für NVIDIA fehlt der Schlüssel (NVIDIA_API_KEY oder ~/.config/nvidia/api.key)')
         if not proxy:
             raise FileNotFoundError('Kein API-Schlüssel gesetzt (OPENAI_API_KEY oder IRIS_API_KEY)')
         base, key = proxy
@@ -389,7 +496,10 @@ class AgentRun:
         if self.image:
             data = base64.b64encode(pathlib.Path(self.image).read_bytes()).decode()
             content.append({'type': 'image_url', 'image_url': {'url': 'data:image/jpeg;base64,' + data}})
-        body = {'model': self.model or best_route(proxy_routes(max_age=600)), 'stream': True,
+        model = self.model or (nvidia_pick() if self.agent_id == 'nvidia' else best_route(proxy_routes(max_age=600)))
+        if not model:
+            raise FileNotFoundError('NVIDIA nimmt im Moment bei keinem Modell Bilder an')
+        body = {'model': model, 'stream': True,
                 'messages': [{'role': 'user', 'content': content}]}
         effort = self.cfg.get('direct_effort', 'low')
         if effort and 'gpt' in body['model']:

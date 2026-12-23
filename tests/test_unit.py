@@ -343,3 +343,118 @@ def test_a_correction_while_the_reply_is_streaming_does_not_break_the_task(monke
     monkeypatch.setattr(agents, '_proxy', lambda: ('http://localhost', 'k'))
     monkeypatch.setattr(agents, '_open_stream', lambda *a, **k: Reply())
     assert run.run(5) == (1, '')
+
+
+class _Nvidia:
+    """A small stand-in for NVIDIA's API: a list that changes, one model that sees, one that does not, one that is down."""
+    def __init__(self):
+        import http.server, threading
+        self.names, self.asked = ['a/sees', 'b/text-only', 'c/down', 'nvidia/some-embed-1b'], []
+        outer = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *a): pass
+
+            def answer(self, code, body, kind='application/json'):
+                self.send_response(code); self.send_header('Content-Type', kind); self.send_header('Content-Length', str(len(body))); self.end_headers(); self.wfile.write(body)
+
+            def do_GET(self):
+                self.answer(200, json.dumps({'data': [{'id': n} for n in outer.names]}).encode())
+
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+                outer.asked.append(body['model'])
+                if 'text-only' in body['model']: return self.answer(400, b'{}')
+                if 'down' in body['model']: return self.answer(503, b'{}')
+                if body.get('stream'):
+                    return self.answer(200, b'data: {"choices":[{"delta":{"content":"@done"}}]}\n\ndata: [DONE]\n\n', 'text/event-stream')
+                self.answer(200, b'{"choices":[{"message":{"content":"ok"}}]}')
+        self.server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+        self.base = f'http://127.0.0.1:{self.server.server_port}/v1'
+
+
+def test_nvidia_models_are_fetched_live_and_tried_for_pictures(monkeypatch):
+    api = _Nvidia()
+    monkeypatch.setattr(agents, '_nvidia', lambda: (api.base, 'k'))
+    assert agents.nvidia_pick() == 'a/sees'
+    assert agents.model_choices('nvidia') == ['a/sees', 'c/down'], 'no embeddings, nothing that cannot see'
+    run = agents.AgentRun('nvidia', 'x')
+    assert run.run(5) == (0, '@done') and api.asked[-1] == 'a/sees'
+    api.names = ['c/down', 'd/new-sees']                       # one model gone, a new one there
+    assert set(agents.model_choices('nvidia')) == {'c/down', 'd/new-sees'}
+    assert agents.nvidia_pick() == 'd/new-sees', 'waits for a check that is already running'
+    api.server.shutdown()
+
+
+def test_nvidia_without_a_key_is_shown_as_not_set_up(monkeypatch):
+    monkeypatch.setattr(agents, '_nvidia', lambda: None)
+    row = next(a for a in agents.detect(refresh=True) if a['id'] == 'nvidia')
+    assert not row['logged_in'] and agents.model_choices('nvidia') == []
+    agents._cache.update(at=0.0, list=None)
+
+
+# ---------------------------------------------------------------- setup
+
+@pytest.fixture
+def setup_program(monkeypatch, tmp_path):
+    import importlib.util, pathlib, tempfile
+    spec = importlib.util.spec_from_file_location('installer', pathlib.Path(__file__).parent.parent / 'packaging' / 'installer.py')
+    installer = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(installer)
+    target, temp = tmp_path / 'Programs' / 'App', tmp_path / 'temp'
+    (target / 'sub').mkdir(parents=True)
+    temp.mkdir()
+    (target / 'app.exe').write_bytes(b'old')
+    (target / 'sub' / 'lib.dll').write_bytes(b'old')
+    monkeypatch.setattr(installer, 'TARGET', target)
+    monkeypatch.setattr(tempfile, 'tempdir', str(temp))
+    return installer, target, temp
+
+
+@pytest.fixture
+def scanner(setup_program):
+    """Keeps the program file loaded: Windows then refuses to delete it but lets it move, as with a scanner or the
+    uninstaller itself."""
+    import ctypes, shutil, sys
+    from ctypes import wintypes
+    kernel = ctypes.WinDLL('kernel32')
+    kernel.LoadLibraryExW.restype = wintypes.HMODULE
+    kernel.FreeLibrary.argtypes = [wintypes.HMODULE]
+    program = setup_program[1] / 'app.exe'
+    shutil.copy(sys.executable, program)
+    module = kernel.LoadLibraryExW(str(program), None, 0x20)     # as an image, without running it
+    assert module
+    held = [module]
+    release = lambda: held and kernel.FreeLibrary(held.pop())
+    yield release
+    release()
+
+
+def test_setup_clears_the_folder_while_the_program_is_held(setup_program, scanner):
+    installer, target, _ = setup_program
+    installer.clear(target)
+    assert not target.exists()
+    target.mkdir()
+    (target / 'app.exe').write_bytes(b'new')                     # an update can write the same name at once
+    assert (target / 'app.exe').read_bytes() == b'new'
+
+
+def test_uninstall_cleanup_keeps_trying_and_spares_a_new_install(setup_program, scanner):
+    import subprocess, time
+    installer, target, temp = setup_program
+    trash = installer.clear(target)
+    job = subprocess.Popen(installer.cleanup_command(target, trash), creationflags=0x08000000)
+    try:
+        time.sleep(5)                                            # the first round is over, the file is still held
+        target.mkdir(exist_ok=True)
+        (target / 'app.exe').write_bytes(b'new')
+        scanner()
+        deadline = time.time() + 15
+        while trash.exists() and time.time() < deadline:
+            time.sleep(.2)
+        assert not trash.exists()
+        time.sleep(3.5)                                          # one more round
+        assert (target / 'app.exe').read_bytes() == b'new'
+    finally:
+        subprocess.run(['taskkill', '/PID', str(job.pid), '/T', '/F'], capture_output=True, creationflags=0x08000000)

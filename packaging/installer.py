@@ -8,7 +8,7 @@ Installs to %LOCALAPPDATA%\\Programs\\SkydivingWindows, adds Start menu and desk
 the app under "Installed apps". Settings and data live in %LOCALAPPDATA%\\SkydivingWindows. Starting with
 Windows is not switched on by the setup; it is a setting inside the app.
 """
-import ctypes, os, pathlib, shutil, subprocess, sys, time, winreg, zipfile
+import ctypes, os, pathlib, shutil, subprocess, sys, tempfile, time, winreg, zipfile
 
 NAME, APP_ID, EXE = 'Skydiving Windows', 'SkydivingWindows', 'SkydivingWindows.exe'
 TARGET = pathlib.Path(os.environ['LOCALAPPDATA']) / 'Programs' / APP_ID
@@ -28,6 +28,29 @@ def stop_running():
     time.sleep(0.8)
 
 
+def clear(folder):
+    """Remove a folder and return where its files went. A file that another program still reads (a virus scanner, say)
+    keeps its name until that program closes it, so every file is moved to the temporary folder before it is deleted."""
+    trash = pathlib.Path(tempfile.mkdtemp(prefix=f'{TARGET.name}-old-'))
+    for number, path in enumerate([p for p in folder.rglob('*') if p.is_file()]):
+        try:
+            os.replace(path, trash / str(number))
+        except OSError:
+            pass
+    shutil.rmtree(folder, ignore_errors=True)
+    shutil.rmtree(trash, ignore_errors=True)
+    return trash
+
+
+def cleanup_command(folder, trash):
+    """The uninstaller runs from the folder it removes, so a separate command finishes the job: for about two minutes.
+    Only the first round removes what is in the folder, later ones only an empty one: it may have been installed again.
+    One string, not a list: as a list, Python escaped the inner quotes and cmd then could not find the folder."""
+    return (f'cmd /c "ping -n 4 127.0.0.1 >nul & rmdir /s /q "{folder}" 2>nul & for /l %i in (1,1,40) do @('
+            f'(rmdir "{folder}" 2>nul) & (rmdir /s /q "{trash}" 2>nul) & '
+            f'(if not exist "{trash}" if not exist "{folder}" exit) & ping -n 4 127.0.0.1 >nul)"')
+
+
 def shortcut(path, target, icon):
     script = (f"$s=(New-Object -ComObject WScript.Shell).CreateShortcut('{path}');$s.TargetPath='{target}';"
               f"$s.WorkingDirectory='{target.parent}';$s.IconLocation='{icon}';$s.Description='{NAME}';$s.Save()")
@@ -40,7 +63,7 @@ def install(silent):
         return 1
     stop_running()
     if TARGET.exists():
-        shutil.rmtree(TARGET, ignore_errors=True)
+        clear(TARGET)
     TARGET.mkdir(parents=True, exist_ok=True)
     with zipfile.ZipFile(BUNDLE / 'payload.zip') as z:
         z.extractall(TARGET)
@@ -81,9 +104,8 @@ def uninstall(silent):
         winreg.DeleteKey(winreg.HKEY_CURRENT_USER, UNINSTALL_KEY)
     except OSError:
         pass
-    # This program runs from inside the folder it removes: let a detached command finish the job after it has exited.
-    # Passed as one string: as a list, Python escaped the inner quotes and cmd then could not find the folder.
-    subprocess.Popen(f'cmd /c "ping -n 4 127.0.0.1 >nul & rmdir /s /q "{TARGET}""', creationflags=0x08000000)
+    os.chdir(tempfile.gettempdir())
+    subprocess.Popen(cleanup_command(TARGET, clear(TARGET)), creationflags=0x08000000)
     if not silent:
         ask(f'{NAME} has been removed.', 0x40)
     return 0

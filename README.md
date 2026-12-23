@@ -136,6 +136,8 @@ The app needs at least one model that can read images.
 
 Then pick a vision-capable model from the list under Settings → Agents. The choice takes effect at once. "Automatic" always uses the newest suitable model. The list is fetched from the API every time the settings open and once a minute after that; models that disappear upstream leave the list, new ones appear. If the chosen model is gone, the newest of the same family takes over.
 
+**NVIDIA (NIM).** Set `NVIDIA_API_KEY`, or put the key into `%USERPROFILE%\.config\nvidia\api.key`. The model list is fetched live. NVIDIA does not say which models accept pictures, so the app tries each new one once with a tiny blue square; models that cannot see are left out, and models that are down at the moment are marked. "Automatic" uses the fastest one that takes pictures. How precisely these models click has not been measured: at the time of release NVIDIA rejected every picture request with a temporary error.
+
 **Command-line agents.** If `codex`, `claude`, `agy`, `kimi` or `gemini` are installed and signed in, the app finds them and lists them under Settings → Agents. They take about ten seconds per step because each step starts the tool anew.
 
 **Local models.** A running [Ollama](https://ollama.com) with a vision model is detected automatically.
@@ -215,7 +217,7 @@ Read this before you use it on a PC with sensitive data.
 ## Tests
 
 ```
-python -m pytest                 # 132 tests, about a minute
+python -m pytest                 # 136 tests, about a minute
 python -m pytest -m live         # real agents; needs their sign-ins and network
 python tests/render_shots.py     # every view as PNG into data/shots
 python tools/make_media.py       # regenerate docs/card.png and docs/demo.gif
