@@ -22,6 +22,11 @@ Plain lines are shown and spoken to the user. Lines starting with @ are commands
   @remember TEXT                    store a note in permanent memory
   @vault QUERY                      look something up in the user's notes; the result comes with the next step
   @vaultnote TITLE: TEXT            save a new note in the user's vault
+  @close [PROGRAM]                  close the windows of a program, or the window in front
+  @switch PROGRAM                   bring a running program or window to the front
+  @folder PATH                      create a folder
+  @file PATH ... @endfile           create a file; every line between the two is its content, exactly as written
+  @think                            ask for another turn with more time to reason before acting
   @look                             ask for a fresh screenshot
   @done                             task complete
 
@@ -31,8 +36,9 @@ The old form IRIS:TYPE|text, IRIS:KEY|enter, IRIS:CLICK|x,y is still accepted.
 import re
 from dataclasses import dataclass, field
 
-ACTIONS = {'move', 'click', 'confirm', 'drag', 'scroll', 'type', 'key', 'sleep', 'open'}
-VERBS = ACTIONS | {'status', 'draw', 'note', 'erase', 'remember', 'vault', 'vaultnote', 'look', 'done'}
+ACTIONS = {'move', 'click', 'confirm', 'drag', 'scroll', 'type', 'key', 'sleep', 'open', 'close', 'switch'}
+VERBS = ACTIONS | {'status', 'draw', 'note', 'erase', 'remember', 'vault', 'vaultnote', 'look', 'done', 'folder', 'file',
+                   'endfile', 'think'}
 COLORS = {'pink': '#FF5FA2', 'red': '#FF4D5E', 'yellow': '#FFD84D', 'green': '#4ADE80',
           'blue': '#5AB8FF', 'white': '#FFFFFF', 'black': '#111111', 'orange': '#FF9F43'}
 _NUM = r'-?\d+(?:\.\d+)?'
@@ -86,12 +92,18 @@ def parse_line(line):
     if verb not in VERBS:
         raise CommandError(f'unbekannter Befehl @{verb}')
     a = {}
-    if verb == 'vaultnote':
+    if verb in ('folder', 'file'):
+        if not rest:
+            raise CommandError(f'@{verb} braucht einen Pfad')
+        a['path'] = rest.strip().strip('"')
+    elif verb == 'vaultnote':
         title, sep, text = rest.partition(':')
         if not sep or not title.strip() or not text.strip():
             raise CommandError('@vaultnote TITEL: TEXT')
         a['title'], a['text'] = title.strip(), text.strip()
-    elif verb in ('status', 'type', 'remember', 'open', 'vault'):
+    elif verb == 'close':
+        a['text'] = rest.strip().strip('"')              # nothing named: the window in front
+    elif verb in ('status', 'type', 'remember', 'open', 'vault', 'switch'):
         if not rest:
             raise CommandError(f'@{verb} braucht Text')
         a['text'] = rest

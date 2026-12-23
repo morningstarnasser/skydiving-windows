@@ -35,6 +35,7 @@ The animation above is rendered by `tools/make_media.py` from the application's 
 |---|---|
 | **Voice session** | Opens with a shortcut and listens at once. No push-to-talk. Typing and talking can be mixed. |
 | **Acts on your screen** | Clicks, drags, scrolls, types (including umlauts and other non-ASCII text), presses shortcuts, opens programs and web pages. |
+| **Creates files and projects** | Writes folders and files directly (`@folder`, `@file`) instead of typing code into an editor, then opens the result in the editor or browser. Only inside your own folders, and it never overwrites a file it did not create. |
 | **Sees all monitors** | Every display goes into one picture; it works on whichever monitor the task needs. |
 | **Its own pointer** | A pointer leaves the cloud, flies to the target, works and returns. Your mouse pointer stays where it is. |
 | **Writes and draws on the desktop** | Circles, arrows, boxes, labels and large notes on a click-through layer, to point things out or answer you. |
@@ -58,6 +59,8 @@ These rules are deliberate. Most are enforced in code and covered by tests; the 
 - **It keeps listening while it works.** Say or type a correction ("no, the other one", "make it blue") and it goes straight into the running task: the step in flight is cut short and replanned.
 - **"Wait" and "continue".** "Wait" or "hold on" holds the task; "continue" or "go ahead" releases it. "Slower" and "faster" change the pace.
 - **It does not destroy your state.** "Open Google Flights" means a new tab in the browser you are using, not replacing your page. A program that is already running is brought to the front instead of being started again. Nothing you did not mention is overwritten or closed.
+- **It looks first.** "Play the first song" on an open YouTube page is one click on that page, not a new tab and a search. In a voice session your own words reach the working model unchanged; the speech model, which cannot see the screen, is told not to add steps.
+- **It knows your programs.** The names from the Start menu go to the speech model, so a name that was heard slightly wrong ("Clued") still opens the program that exists (Claude). Programs are closed and brought to the front with their own commands (`@close`, `@switch`), the regular way, so a program can still ask about unsaved work.
 - **It follows context.** "And now divide that by two" refers to the last calculation; "search for cat videos" on an open YouTube page searches YouTube. Each request carries the last six requests of the session and the title of the window in front.
 - **Review pause.** Before the one click that sends, pays, publishes or permanently deletes, it marks the target with a ring and waits four seconds. Move the mouse in that time and it does not click.
 - **It ignores the room.** Talk that is not addressed to it gets no reply.
@@ -104,7 +107,9 @@ Your own input is told apart from the assistant's by Windows itself: low-level i
 
 ## Install
 
-Requirements: Windows 10 (2004 or later) or Windows 11, Python 3.11 or newer. Developed and tested with Python 3.14 on Windows 11.
+**With the setup (no Python needed):** download `SkydivingWindows-Setup.exe` from the [latest release](https://github.com/morningstarnasser/skydiving-windows/releases/latest) and run it. It installs for the current user only (no administrator rights), adds Start menu and desktop shortcuts and an uninstall entry. The file is not code-signed, so Windows SmartScreen shows a warning on the first start ("More info" → "Run anyway"); compare the SHA-256 from the release notes first.
+
+**From source.** Requirements: Windows 10 (2004 or later) or Windows 11, Python 3.11 or newer. Developed and tested with Python 3.14 on Windows 11.
 
 ```
 git clone https://github.com/morningstarnasser/skydiving-windows
@@ -193,6 +198,8 @@ Read this before you use it on a PC with sensitive data.
 - **The assistant's own windows are excluded from the screenshots** by default (Windows display affinity).
 - **It can do whatever you can do with mouse and keyboard.** The review pause, the pause when you take over, the double-`Esc` stop and the "may click and type" switch are safeguards, not guarantees. A model can misread a screen and click the wrong thing. There is no second model checking each action.
 - **Nothing is recorded unless you switch recordings on.** The session log (requests, commands, replies) is kept in the local database and can be cleared.
+- **Program names.** In a voice session the names of the programs in your Start menu are sent to the speech model so that spoken names can be matched. Set `"live_app_names": false` in `config.json` to switch that off.
+- **Files.** It can create folders and files below your user folder. `AppData`, the Start menu and the folders `.ssh`, `.codex`, `.claude` and `.config` are refused, as is everything outside your user folder.
 - **No telemetry.** The app contacts only the model endpoints you configure, and Google's web speech recogniser if you use single-request dictation.
 
 ## Limits
@@ -201,13 +208,14 @@ Read this before you use it on a PC with sensitive data.
 - **Windows has one mouse pointer.** With the assistant's own pointer, the real pointer jumps to the target for the instant of a click and back. Menus that only stay open while hovered can close; switching to the system pointer in Settings → Control avoids that.
 - **Loudspeakers.** With spoken replies on and no headphones, you need to speak a little louder to interrupt, because the microphone also hears the reply.
 - **The direct route was developed against an OpenAI-compatible gateway.** Use against `api.openai.com` follows the same protocol but has not been tested by the author.
+- **Typing speed.** Text is typed at 12 ms per character. Faster typing lost characters in the Windows 11 editor in about half of the measured runs; from 8 ms on, 15 of 15 runs were clean.
 - **Standing orders** ("from now on, whenever I snap my fingers, press send") are not implemented as background tasks.
 - **Dependencies.** `osv-scanner` currently reports one medium finding in Pillow 13.0.0 (GHSA-rr9w-vmjp-9cg9, CVSS 5.7) with no fixed version available.
 
 ## Tests
 
 ```
-python -m pytest                 # 115 tests, about a minute
+python -m pytest                 # 125 tests, about a minute
 python -m pytest -m live         # real agents; needs their sign-ins and network
 python tests/render_shots.py     # every view as PNG into data/shots
 python tools/make_media.py       # regenerate docs/card.png and docs/demo.gif

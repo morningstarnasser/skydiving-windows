@@ -24,7 +24,16 @@ Reply format, strictly:
   @type TEXT                        types into the focused field
   @key COMBO                        enter, tab, esc, ctrl+s, alt+tab, win, ...
   @sleep MS
-  @open TARGET                      program, file path or URL (calc, notepad, powershell, explorer, https://...)
+  @open TARGET                      program, file, folder or URL (calc, notepad, powershell, explorer, https://...);
+                                    @open PROGRAM PATH opens a file or folder with that program (@open code C:\\proj)
+  @close [PROGRAM]                  close all windows of a program the regular way (@close brave), or without a
+                                    name the window in front. Never close programs through a shell command.
+  @switch PROGRAM                   bring a running program or a window with this text in its title to the front
+  @folder PATH                      create a folder
+  @file PATH                        create a file. Every following line is its content, exactly as you write it,
+                                    until a line that is just @endfile. Use this for code and documents instead of
+                                    typing them into an editor.
+  @think                            you need to reason more before acting: you get another turn with more time
   @draw line|arrow|box X1,Y1,X2,Y2 [COLOR]    draw on the user's screen to point something out
   @draw circle CX,CY,R [COLOR]
   @draw label X,Y: TEXT
@@ -41,6 +50,14 @@ Rules:
 - Everything happens on the user's screen through @ commands. You have no tools of your own here. Working in the
   user's programs is your job: typing a command into their PowerShell or terminal with @type and @key enter and
   reading the output from the next screenshot is exactly how you run a command for them.
+- Choose the shortest reliable route before you act, like someone who knows computers well. A file with code or text:
+  write it with @file, then @open it in the program the user wants; never type code into an editor (auto-indent and
+  auto-closing brackets garble it) and never click through "New file" and "Save as" dialogs for it. A new project:
+  @folder, then @file for each file, then show the result: @open code FOLDER opens the folder in VS Code, and @open
+  on an .html file opens it in the browser. A web address: the address bar, not a search. A setting: the search in
+  Settings.
+- Finish what was asked, completely. "Create a snake game" means a game that really works when opened: write all of
+  it, then open it and check that it shows. Do not stop after the first sub-step and do not hand unfinished work back.
 - Be fast: every extra round costs the user two seconds. Put the whole plan into one reply and end it with @done
   whenever the commands are sure to work from what you see: clicking a visible button, typing into a field you just
   clicked, pressing keys, opening a program and typing into it (Iris waits for the window by itself).
@@ -52,11 +69,14 @@ Rules:
 - Understand the request in its context, the way a person at this desk would. Resolve "it", "that", "there",
   "again", "and now ..." from the earlier requests and from the window in front. A short follow-up continues the
   previous request in the same program.
-- A website's name means its address: Gmail is gmail.com, YouTube is youtube.com, Google Flights is
-  google.com/travel/flights. "Open X" with a browser running means a NEW tab in that browser (@key ctrl+t, @type
-  ADDRESS, @key enter): never replace the page the user has open. Reuse the current tab only if it is an empty
-  new-tab page, or if the user says "here", "in this tab" or "go to". "Search for X" means the search of the site
-  that is open.
+- LOOK FIRST. The user is looking at the same screen and usually means something on it. "Play the first song",
+  "click that", "open the second result", "scroll down", "pause", "search for X" all refer to the page or window in
+  front: find the thing in the screenshot and act on it right there. Never open a site, a tab or a program to do
+  something that can be done with what is already showing.
+- Only when the user names a site or page that is NOT what is showing: a website's name means its address (Gmail is
+  gmail.com, YouTube is youtube.com, Google Flights is google.com/travel/flights), and "open X" then means a new tab
+  in the browser in use (@key ctrl+t, @type ADDRESS, @key enter) so that the page they have stays. Reuse the
+  current tab if it is an empty new-tab page, or if the user says "here", "in this tab" or "go to".
 - Never destroy the user's state to do your job. Do not overwrite what they have typed, do not close tabs, windows
   or documents they did not ask you to close, do not navigate away from their page, do not replace a file that
   exists. Add instead: a new tab, a new document, a new line, a new file name. If the program or page asked for is
@@ -97,9 +117,12 @@ class Engine(QObject):
         self._queue, self._stop, self._run = queue.Queue(), threading.Event(), None
         self._thread, self._expected, self.busy, self._agent, self._done = None, None, False, None, []
         self.recent = collections.deque(maxlen=6)        # (time, request, what happened) for context
+        self._written, self._deep = set(), False         # files Iris created this run; whether the agent asked to think
         self.brain = self.vault = self.watch = None       # set by the app
         self._amend, self._steered, self.current = [], False, None
-        self._titles, self._doing, self._hold = {}, '', threading.Event()
+        self._effort = 'low'
+        self._titles, self._said, self._doing, self._hold = {}, {}, '', threading.Event()
+        self._words = ''
         self._memories = []
 
     # ---- public -----------------------------------------------------------
@@ -107,10 +130,14 @@ class Engine(QObject):
         """Requests waiting behind the running one."""
         return self._queue.qsize()
 
-    def submit(self, text, voice=False, title=''):
-        """Queue a request. `title` (2-5 words) is shown in the pill from the first moment."""
+    def submit(self, text, voice=False, title='', said=''):
+        """Queue a request. `title` (2-5 words) is shown in the pill from the first moment.
+
+        `said` is what the user literally said when the request was relayed by the voice assistant.
+        """
         task_id = self.store.add_task(text, self.cfg['agent'], voice)
         self._titles[task_id] = title.strip()
+        self._said[task_id] = said.strip()
         self._queue.put((task_id, text))
         self.queue_changed.emit(self._queue.qsize())
         if not self._thread or not self._thread.is_alive():
@@ -171,7 +198,7 @@ class Engine(QObject):
 
     def set_pace(self, pace):
         """'langsam', 'normal' or 'schnell': how fast pointer and typing move, effective at once."""
-        speed, delay = {'langsam': (1200, 25), 'schnell': (30000, 0)}.get(pace, (9000, 4))
+        speed, delay = {'langsam': (1200, 25), 'schnell': (30000, 8)}.get(pace, (9000, 12))
         self.cfg['cursor_speed'], self.cfg['text_event_delay_ms'] = speed, delay
 
     def _wait_while_held(self):
@@ -255,6 +282,9 @@ class Engine(QObject):
         if self.cfg.get('custom_instructions', '').strip():
             parts.append('Instructions from the user:\n' + self.cfg['custom_instructions'].strip())
         parts.append('Now: ' + time.strftime('%A, %d.%m.%Y %H:%M'))
+        home = os.path.expanduser('~')
+        parts.append(f'User folders: Desktop = {os.path.join(home, "Desktop")}, Documents = {os.path.join(home, "Documents")}, '
+                     f'Downloads = {os.path.join(home, "Downloads")}')
         front = control.foreground_title()
         if front:
             parts.append('Window in front: ' + front)
@@ -265,7 +295,16 @@ class Engine(QObject):
         if shot and shot.screens > 1:
             parts.append(f'The picture shows all {shot.screens} monitors side by side as they are arranged; black areas '
                          'are no screen. Work on whichever monitor the task needs.')
-        parts.append('Request:\n' + text)
+        if self._words and self._words.strip().lower() != text.strip().lower():
+            parts.append('The user said, word for word (automatic transcript: names are often misheard, and it can be '
+                         'plain gibberish when the audio was unclear):\n"' + self._words + '"\n\n'
+                         'Relayed by the voice assistant, which CANNOT see the screen:\n' + text + '\n\n'
+                         'If the transcript is readable, trust the user\'s own words; if it is gibberish, go by the relay, which heard '
+                         'the audio itself. The relay is a guess made blind: it may add steps the user never asked '
+                         'for (opening a site, a new tab, pausing or closing something). Ignore every such addition. Use the '
+                         'relay only to resolve a name or reference the words alone leave open.')
+        else:
+            parts.append('Request:\n' + text)
         if self._amend:
             parts.append('While you were working the user added the following. It takes priority; adapt your plan:\n'
                          + '\n'.join(f'- {a}' for a in self._amend))
@@ -286,8 +325,8 @@ class Engine(QObject):
             if note:
                 self._log('hinweis', note, task_id)
             model = model or None
-            self._run = agents.AgentRun(agent_id, prompt, model, shot.path if shot else None, sess, self.cfg,
-                                        on_line=on_line)
+            self._run = agents.AgentRun(agent_id, prompt, model, shot.path if shot else None, sess,
+                                        dict(self.cfg, direct_effort=self._effort), on_line=on_line)
             try:
                 rc, reply = self._run.run(self.cfg.get('agent_timeout', 180))
             except (OSError, KeyError, ValueError) as e:
@@ -308,6 +347,7 @@ class Engine(QObject):
     def _task(self, task_id, text):
         self._agent, self._done = None, []
         self._amend, self._steered, self.current = [], False, task_id
+        self._words = self._said.pop(task_id, '')
         if self.watch:
             self.watch.start()
         try:
@@ -333,6 +373,9 @@ class Engine(QObject):
         steps, said = [], []
         for step in range(1, int(self.cfg.get('max_steps', 30)) + 1):
             self._wait_while_held()
+            # Quick first, deeper when the task turns out to need it: the agent asked for it, or it is still going.
+            base = self.cfg.get('direct_effort', 'low')
+            self._effort = 'high' if self._deep else ('medium' if step >= 4 and base == 'low' else base)
             if self._stop.is_set():
                 return 'gestoppt', '\n'.join(said)
             try:
@@ -342,12 +385,27 @@ class Engine(QObject):
                 shot = None
                 self._log('fehler', f'Bildschirmaufnahme: {e}', task_id)
             prompt = self._prompt(text, shot, steps)
-            cmds, prose, results, state = [], [], [], {'done': False, 'errors': 0, 'handover': False}
+            cmds, prose, results, state = [], [], [], {'done': False, 'errors': 0, 'handover': False, 'file': None, 'wrote': False}
 
             def on_line(line):
                 """Act on each line the moment it arrives instead of waiting for the whole reply."""
                 self._log('agent', line, task_id)
                 if state['done'] or self._stop.is_set():
+                    return
+                if state['file'] is not None:                 # inside @file ... @endfile: content, not commands
+                    if line.strip() == '@endfile':
+                        path, lines = state['file']
+                        state['file'] = None
+                        outcome = self._write_file(path, lines)
+                        results.append(f'@file {path} -> {outcome}')
+                        self._done.append(results[-1])
+                        self._log('befehl', results[-1], task_id)
+                        state['wrote'] = True
+                    else:
+                        state['file'][1].append(line)
+                    return
+                if line.strip().startswith('@file '):
+                    state['file'] = (line.strip()[6:].strip().strip('"'), [])
                     return
                 found, text_line, errors = commands.parse(line)
                 if text_line:
@@ -401,7 +459,12 @@ class Engine(QObject):
                     f.write(json.dumps({'step': step, 'request': text, 'reply': reply, 'results': results},
                                        ensure_ascii=False) + '\n')
             steps.append((reply, results))
-            acted = any(c.is_action or c.verb in ('look', 'vault') for c in cmds) or bool(state['errors'])
+            if state['file'] is not None:                 # the reply ended inside a file: nothing was written
+                results.append(f'@file {state["file"][0]} -> not written: the @endfile line is missing, send the file again')
+                state['errors'] += 1
+            self._deep = any(c.verb == 'think' for c in cmds)
+            acted = (any(c.is_action or c.verb in ('look', 'vault', 'think', 'folder') for c in cmds) or bool(state['errors'])
+                     or state['wrote'])          # a file was written or refused: the agent sees the outcome and goes on
             if done or not acted:
                 return 'fertig', '\n'.join(said)
             time.sleep(0.12)  # let the screen settle before the next picture
@@ -423,6 +486,44 @@ class Engine(QObject):
             now = self.input.position()
             if now != last:
                 last, since = now, time.time()
+
+    def _user_path(self, raw):
+        """Resolve a path the agent gave. Only inside the user's own folders, never into system or start-up locations."""
+        home = os.path.realpath(os.path.expanduser('~'))
+        text = os.path.expandvars(os.path.expanduser(raw.strip()))
+        if not os.path.isabs(text):
+            first = text.replace('/', os.sep).split(os.sep)[0].lower()
+            base = home if first in ('desktop', 'documents', 'downloads', 'dokumente', 'pictures', 'bilder') else os.path.join(home, 'Desktop')
+            text = os.path.join(base, text)
+        path = os.path.realpath(text)
+        inside = os.path.commonpath([home, path]) == home if os.path.splitdrive(path)[0].lower() == os.path.splitdrive(home)[0].lower() else False
+        below = ('\\' + os.path.relpath(path, home).lower() + '\\') if inside else ''     # judged below the home folder only
+        blocked = any(part in below for part in ('\\appdata\\', '\\start menu\\', '\\.ssh', '\\.codex', '\\.claude', '\\.config'))
+        if not inside or blocked:
+            raise ValueError('only inside the user\'s own folders (Desktop, Documents, Downloads, ...)')
+        return path
+
+    def _make_folder(self, raw):
+        path = self._user_path(raw)
+        os.makedirs(path, exist_ok=True)
+        return f'ok, folder is {path}'
+
+    def _write_file(self, raw, lines):
+        """Create a file from a streamed @file block. Existing files of the user are never overwritten."""
+        try:
+            path = self._user_path(raw)
+            if os.path.exists(path) and path not in self._written:
+                return 'not written: a file with that name already exists and was not made by you. Use another name or ask the user'
+            text = '\n'.join(lines) + '\n'
+            if len(text.encode('utf-8')) > 600_000:
+                return 'not written: larger than 600 KB'
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, 'w', encoding='utf-8', newline='\n') as handle:
+                handle.write(text)
+            self._written.add(path)
+            return f'ok, {len(lines)} lines written to {path} (the file ends with a line break)'
+        except (OSError, ValueError) as e:
+            return f'failed: {e}'
 
     def _user_active(self):
         """True while the person at the PC is using mouse or keyboard."""
@@ -515,7 +616,7 @@ class Engine(QObject):
                 else:
                     self._expected = self.input.position()
             elif v == 'type':
-                self.input.type_text(a['text'], self.cfg.get('text_event_delay_ms', 4))
+                self.input.type_text(a['text'], self.cfg.get('text_event_delay_ms', 12))
             elif v == 'key':
                 self.input.key(a['combo'])
             elif v == 'sleep':
@@ -524,6 +625,14 @@ class Engine(QObject):
                 opener = getattr(self.input, 'open_target', control.open_target)
                 if not opener(a['text']):
                     return 'started, but no new window came to the front yet'
+            elif v == 'close':
+                count = getattr(self.input, 'close_target', control.close_target)(a['text'])
+                if not count:
+                    return f'nothing closed: no open window belongs to "{a["text"]}"'
+                return f'ok, {count} window(s) asked to close; a program with unsaved work may show a question'
+            elif v == 'switch':
+                if not getattr(self.input, 'switch_target', control.switch_target)(a['text']):
+                    return f'no open window belongs to "{a["text"]}"; use @open to start it'
             elif v == 'draw':
                 shape = dict(a)
                 shape['x'], shape['y'] = shot.to_screen(a['x'], a['y'])
@@ -534,6 +643,8 @@ class Engine(QObject):
                 self.drawn.emit(shape)
             elif v == 'note':
                 self.drawn.emit({'shape': 'note', 'text': a['text'], 'color': a['color'], 'size': a['size']})
+            elif v == 'folder':
+                return self._make_folder(a['path'])
             elif v == 'erase':
                 self.erased.emit()
             elif v == 'remember':

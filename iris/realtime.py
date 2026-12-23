@@ -24,18 +24,25 @@ LOGIN_HINT = 'Für die Sprachsitzung fehlt ein API-Schlüssel. Setze die Umgebun
 TOOLS = [
     {'type': 'function', 'name': 'screen',
      'description': 'Erledigt eine Aufgabe am Bildschirm mit Augen: sieht hin, klickt, tippt, öffnet Programme, wartet bis '
-                    'Fenster und Seiten da sind, prüft das Ergebnis und liest Werte ab. Nimm dieses Werkzeug für alles mit '
-                    'mehr als einem Schritt (Programm öffnen und dann etwas darin tun, im Browser suchen, Formulare, '
+                    'Fenster und Seiten da sind, prüft das Ergebnis und liest Werte ab. Es kann auch Ordner und Dateien direkt anlegen (Code, Texte, ganze kleine Projekte). Nimm dieses Werkzeug '
+                    'für alles mit mehr als einem Schritt (etwas erstellen, Programm öffnen und dann etwas darin tun, im Browser suchen, Formulare, '
                     'Befehle in PowerShell ausführen und das Ergebnis lesen) und für jede Frage zum Bildschirm. '
-                    'Gib den Auftrag des Nutzers vollständig und wörtlich weiter, mit allen Angaben.',
+                    'Gib die Worte des Nutzers unverändert weiter. Du siehst den Bildschirm nicht: füge keine Schritte, Wege oder '
+                    'Annahmen hinzu (kein „öffne YouTube“, kein „neuer Tab“, kein „pausiere“, kein „schliesse“). screen sieht den '
+                    'Bildschirm und findet den Weg selbst. Ergänze nur, was nötig ist, um einen Bezug zu verstehen, etwa einen '
+                    'zuvor genannten Namen.',
      'parameters': {'type': 'object', 'properties': {
-         'task': {'type': 'string'},
+         'task': {'type': 'string', 'description': 'Der Auftrag vollständig und in den Worten des Nutzers, Wort für Wort, in '
+                                                   'seiner Sprache. Nichts weglassen, nicht zusammenfassen, nicht umformulieren: '
+                                                   'jedes Detail (Namen, Zahlen, „HTML5“, „das erste“, „rechts oben“) muss drinstehen. '
+                                                   'Die Kurzfassung gehört in title, nie hierher.'},
          'title': {'type': 'string', 'description': 'Was gerade getan wird, 2 bis 5 Wörter in der Sprache des Nutzers, '
                                                     'z. B. „Flüge nach Basel suchen“ oder „Löhne kontrollieren“. Steht während der Arbeit im Fenster.'}},
          'required': ['task', 'title']}},
     {'type': 'function', 'name': 'act',
-     'description': 'Ein einzelner Sofortbefehl ohne Hinsehen, nur wenn danach nichts weiter folgt: @key COMBO (z. B. left, '
+     'description': 'Ein einzelner Sofortbefehl ohne Hinsehen (keine Dateien, keine Ordner, kein Code: das macht screen), nur wenn danach nichts weiter folgt: @key COMBO (z. B. left, '
                     'enter, ctrl+s, alt+tab) | @type TEXT in das Feld, das gerade den Fokus hat | @open PROGRAMM_ODER_URL | '
+                    '@close [PROGRAMM] (schliesst dessen Fenster, ohne Namen das vordere Fenster) | @switch PROGRAMM (holt ein laufendes Programm nach vorn) | '
                     '@scroll up|down [N] | @note [FARBE] [GRÖSSE]: TEXT (schreibt gross auf den Bildschirm) | @erase | '
                     '@remember TEXT. Nicht für Abläufe: Öffnen und danach tippen gehört in screen.',
      'parameters': {'type': 'object', 'properties': {'commands': {'type': 'string'}}, 'required': ['commands']}},
@@ -81,8 +88,8 @@ INSTRUCTIONS = '''Du bist Iris. Du bedienst den Windows-PC des Nutzers. Du hörs
   Rechne und rate nicht selbst, wenn der Nutzer ein Programm dafür nennt.
   Du selbst siehst den Bildschirm nicht; rate nie, was dort steht. Gibt screen einen Text zurück, ist das die Information
   für den Nutzer: gib sie knapp weiter. Gibt es nur „ok“ zurück, sage nichts.
-- Zerstöre nie, was der Nutzer offen hat: „öffne X“ heisst ein neuer Tab oder ein neues Fenster, nie die aktuelle Seite
-  ersetzen; nichts überschreiben oder schliessen, was er nicht genannt hat. Gib das an screen so weiter.
+- Du siehst den Bildschirm nicht. Was der Nutzer meint, steht meist schon dort („das erste Lied“, „das da“, „weiter
+  unten“). Gib solche Aufträge wörtlich an screen und erfinde keinen Weg dorthin.
 - Denke mit und verstehe Zusammenhänge wie ein Mensch am Schreibtisch: „öffne Gmail“ bei offenem Browser heisst
   gmail.com dort aufrufen; „und jetzt durch zwei“ bezieht sich auf die letzte Rechnung; „lösch das wieder“ auf das
   zuletzt Geschriebene. Frage nicht nach, wenn der Zusammenhang die Antwort gibt. Gib solche Folgeaufträge an screen
@@ -260,15 +267,41 @@ class LiveCall(QObject):
         memory = self.cfg.get('_memory') or []
         if memory:
             extra += '\nWas du über den Nutzer weisst:\n' + '\n'.join(f'- {m}' for m in memory[-30:])
+        names = self._app_names()
+        if names:
+            extra += ('\nProgramme auf diesem PC: ' + ', '.join(names) + '.\nKlingt ein gesprochener Name wie eines davon '
+                      '(etwa „Klo“ oder „Clued“ wie Claude), ist dieses Programm gemeint: nimm den Namen aus der Liste.')
         return {'type': 'realtime', 'output_modalities': ['audio'] if self.cfg.get('live_speech') else ['text'],
                 'instructions': INSTRUCTIONS.format(extra=extra, now=time.strftime('%A, %d.%m.%Y %H:%M'),
                                                     language=LANGUAGES.get(self.cfg.get('language', 'de-CH')[:2], 'Deutsch')),
                 'audio': {'input': {'format': {'type': 'audio/pcm', 'rate': RATE},
                                     'turn_detection': self._turns(),
-                                    'transcription': {'model': 'gpt-4o-mini-transcribe',
-                                                      'language': self.cfg.get('language', 'de-CH')[:2]}},
+                                    'transcription': dict({'model': self.cfg.get('live_transcribe') or 'gpt-4o-mini-transcribe',
+                                                           'language': self.cfg.get('language', 'de-CH')[:2]},
+                                                          **({'prompt': self._hint(names)} if names else {}))},
                           'output': {'format': {'type': 'audio/pcm', 'rate': RATE}, 'voice': self.cfg.get('live_voice', 'marin')}},
                 'tools': TOOLS, 'tool_choice': 'auto'}
+
+    def _app_names(self):
+        """Names of the programs on this PC, so that a spoken name is matched to one that exists."""
+        if not self.cfg.get('live_app_names', True):
+            return []
+        try:
+            from . import control
+            names = sorted(control.installed_apps(), key=str.lower)
+        except Exception:
+            return []
+        return [n for n in names if 2 < len(n) < 34][:400]
+
+    @staticmethod
+    def _hint(names, limit=900):
+        """Program names for the transcriber. The API refuses the whole session when this is longer than 1024 characters."""
+        text = 'Programme: '
+        for name in sorted(names, key=len):                # short names first: those are the ones misheard
+            if len(text) + len(name) + 2 > limit:
+                break
+            text += name + ', '
+        return text.rstrip(', ')
 
     def _turns(self):
         """How the model decides that the user has finished a sentence.
@@ -421,6 +454,10 @@ class LiveCall(QObject):
             code = (event.get('error') or {}).get('code') or ''
             if code in ('invalid_api_key', 'token_expired', 'token_invalidated') or 'auth' in code:
                 self.failed.emit('Der API-Schlüssel wird nicht angenommen. Prüfe OPENAI_API_KEY.')
+                self.end()
+            elif str((event.get('error') or {}).get('param') or '').startswith('session'):
+                # The set-up was refused: without it the model has no instructions and no tools. Do not go on like that.
+                self.failed.emit(t('Sprachmodell: ') + message)
                 self.end()
             elif code not in ('response_cancel_not_active', 'conversation_already_has_active_response'):
                 self.failed.emit(t('Sprachmodell: ') + message)

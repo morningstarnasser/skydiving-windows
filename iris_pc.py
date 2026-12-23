@@ -1,5 +1,5 @@
 """Iris PC. Start with start_iris_pc.bat or: python iris_pc.py [--smoke | --settings | --onboarding]"""
-import ctypes, pathlib, sys
+import ctypes, os, pathlib, sys
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
@@ -49,21 +49,33 @@ def main():
     from iris.app import IrisApp
     from iris.ui import art
 
-    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID('iris.pc')
+    from iris import APP_ID, APP_NAME
+    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(APP_ID)
     qt = QApplication(sys.argv)
-    qt.setApplicationName('Iris')
+    qt.setApplicationName(APP_NAME)
     qt.setQuitOnLastWindowClosed(False)
     qt.setWindowIcon(art.app_icon())
 
     probe = QLocalSocket()
-    probe.connectToServer('iris-pc')
+    instance = os.environ.get('IRIS_INSTANCE', APP_ID)           # a second name lets a test copy run beside the real one
+    probe.connectToServer(instance)
     if probe.waitForConnected(300):               # already running: ask that instance to open
         probe.write(b'open')
         probe.waitForBytesWritten(500)
         return 0
-    QLocalServer.removeServer('iris-pc')
+    QLocalServer.removeServer(instance)
     server = QLocalServer()
-    server.listen('iris-pc')
+    server.listen(instance)
+
+    # Qt objects must be freed on this thread. Python's cycle collector runs on whichever thread happens to allocate,
+    # and a collection on a worker thread (seen while the memory back end was loading) ended in an access violation.
+    # So: no automatic collection, and a timer here that collects regularly.
+    import gc
+    from PySide6.QtCore import QTimer
+    gc.disable()
+    tidy = QTimer()
+    tidy.timeout.connect(lambda: gc.collect())
+    tidy.start(3000)
 
     app = IrisApp(qt)
     server.newConnection.connect(lambda: (server.nextPendingConnection().close(), app.panel.open_composer()))

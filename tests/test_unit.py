@@ -272,9 +272,9 @@ def test_vault_returns_the_passage_that_holds_the_answer_even_far_down_the_note(
     root = tmp_path / 'vault'
     root.mkdir()
     filler = '\n\n'.join(f'Absatz {i} über etwas anderes, lang und ohne Bezug.' * 6 for i in range(30))
-    (root / 'api.md').write_text(f'# Gateway\n\n{filler}\n\n- Das Gateway ist über Port 8445 erreichbar.\n', encoding='utf-8')
+    (root / 'api.md').write_text(f'# Gateway\n\n{filler}\n\n- Das Gateway ist über Port 9000 erreichbar.\n', encoding='utf-8')
     text = Vault(root).answer('Über welchen Port ist das Gateway erreichbar?')
-    assert 'Port 8445' in text
+    assert 'Port 9000' in text
 
 
 def test_confirm_command_is_an_action_with_target_and_label():
@@ -295,3 +295,16 @@ def test_web_address_opens_in_the_browser_in_use_not_in_the_default_one(monkeypa
     assert started == [[str(chrome), 'https://www.google.com/travel/flights']] and opened_default == []
     monkeypatch.setattr(control, 'foreground_exe', lambda: r'C:\Windows\notepad.exe')
     assert control.browser_in_use() == str(chrome), 'the browser last used stays the one to use'
+
+
+def test_a_misheard_program_name_finds_the_program_that_exists():
+    from iris import control
+    assert control.find_app('Clued').endswith('Claude!App') and control.find_app('claude').endswith('Claude!App')
+    assert control.find_app('orka').endswith('Orca.lnk') and control.find_app('Visual Studio').endswith('VSCode')
+    assert control.find_app('Zeitung') is None and control.find_app('Clued', fuzzy=False) is None
+
+
+def test_close_and_switch_are_commands_and_close_needs_no_name():
+    found, _text, errors = commands.parse('@close brave\n@close\n@switch Snake')
+    assert not errors and [(c.verb, c.args['text']) for c in found] == [('close', 'brave'), ('close', ''), ('switch', 'Snake')]
+    assert all(c.is_action for c in found)

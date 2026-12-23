@@ -359,8 +359,9 @@ def test_stop_button_kills_the_running_agent(iris):
     QTest.mouseClick(app.panel, Qt.MouseButton.LeftButton, pos=app.panel.stop_rect().center().toPoint())
     wait_until(lambda: idle(app), 8, 'idle after stop')
     assert app.store.task(task_id)[3] == 'gestoppt'
+    # The notice arrives with the queued finish signal and fades after three seconds: wait for it, and do so first.
+    wait_until(lambda: app.panel.notice == 'Gestoppt', 3, 'the stopped notice')
     wait_until(lambda: not _alive(pid), 5, 'agent process to end')
-    assert app.panel.notice == 'Gestoppt'
 
 
 def test_global_stop_shortcut(iris):
@@ -838,6 +839,79 @@ def test_pointer_flies_out_of_the_cloud_to_work_and_returns_into_it(iris, monkey
     wait_until(lambda: landed, 8, 'the pointer to come home')
     assert not app.panel.arrow_out and app.overlay.cursor is None
     assert ('click',) == tuple(c[0] for c in iris.input.calls if c[0] == 'click')
+
+
+def test_programs_are_closed_and_switched_with_their_own_commands(iris):
+    iris.plan('@status Brave schliessen\n@close brave\n@switch Visual Studio Code\n@done')
+    iris.start()
+    iris.run('Mach Brave zu und geh zu VS Code')
+    assert ('close', 'brave') in iris.input.calls and ('switch', 'Visual Studio Code') in iris.input.calls
+    assert '@close [PROGRAM]' in iris.prompts()[0] and 'Never close programs through a shell command' in iris.prompts()[0]
+
+
+# ---- creating folders and files ---------------------------------------------------
+
+def test_agent_creates_a_project_with_files_directly_instead_of_typing_code(iris, monkeypatch):
+    monkeypatch.setenv('USERPROFILE', str(iris.home))
+    (iris.home / 'Desktop').mkdir()
+    page = '<!doctype html>\n<canvas id="c"></canvas>\n<script>\n  const x = {a: [1, 2]};   // braces and  indentation stay\n@click 5,5\n</script>'
+    iris.plan('@status Snake-Spiel erstellen\n@folder Desktop\\snake\n@file Desktop\\snake\\index.html\n' + page + '\n@endfile\n@done')
+    iris.start()
+    iris.run('Mach einen neuen Ordner und erstelle ein Snake-Spiel in HTML5')
+    made = iris.home / 'Desktop' / 'snake' / 'index.html'
+    assert made.read_text(encoding='utf-8') == page + '\n', 'the content must arrive exactly as written'
+    assert not any(c[0] in ('type', 'click') for c in iris.input.calls), 'nothing is typed and a line inside the file is not a command'
+    assert 'User folders: Desktop =' in iris.prompts()[0] and '@file PATH' in iris.prompts()[0]
+
+
+def test_existing_files_of_the_user_are_never_overwritten_but_own_files_can_be_corrected(iris, monkeypatch):
+    monkeypatch.setenv('USERPROFILE', str(iris.home))
+    (iris.home / 'Desktop').mkdir()
+    mine = iris.home / 'Desktop' / 'wichtig.txt'
+    mine.write_text('meins', encoding='utf-8')
+    iris.plan('@file Desktop\\wichtig.txt\nüberschrieben\n@endfile\n@file Desktop\\neu.txt\nerste Fassung\n@endfile',
+              '@file Desktop\\neu.txt\nzweite Fassung\n@endfile\n@done')
+    iris.start()
+    iris.run('schreib zwei Dateien')
+    assert mine.read_text(encoding='utf-8') == 'meins'
+    assert (iris.home / 'Desktop' / 'neu.txt').read_text(encoding='utf-8') == 'zweite Fassung\n'
+    assert 'already exists and was not made by you' in iris.prompts()[1]
+
+
+def test_files_cannot_be_written_outside_the_users_folders_or_into_settings(iris, monkeypatch):
+    monkeypatch.setenv('USERPROFILE', str(iris.home))
+    outside = iris.home.parent / 'ausserhalb.txt'
+    iris.plan(f'@file {outside}\nx\n@endfile\n@file AppData\\Roaming\\x.txt\nx\n@endfile\n@file .ssh\\authorized_keys\nx\n@endfile\n@folder ..\\..\\weg',
+              '@done')
+    iris.start()
+    iris.run('schreib woanders hin')
+    assert not outside.exists() and not (iris.home / '.ssh').exists() and not (iris.home / 'Desktop' / 'AppData').exists()
+    assert iris.prompts()[1].count("only inside the user's own folders") == 4
+
+
+def test_file_without_end_marker_is_not_written_and_reported(iris, monkeypatch):
+    monkeypatch.setenv('USERPROFILE', str(iris.home))
+    iris.plan('@file Desktop\\halb.txt\nnur der Anfang', '@done')
+    iris.start()
+    iris.run('schreib eine Datei')
+    assert not (iris.home / 'Desktop' / 'halb.txt').exists()
+    assert 'the @endfile line is missing' in iris.prompts()[1]
+
+
+def test_reasoning_effort_rises_when_the_agent_asks_to_think_or_a_task_runs_long(iris, monkeypatch):
+    from iris import agents
+    seen = []
+    real = agents.AgentRun.__init__
+
+    def spy(self, agent_id, prompt, model=None, image=None, workdir=None, cfg=None, on_line=None):
+        seen.append((cfg or {}).get('direct_effort'))
+        real(self, agent_id, prompt, model, image, workdir, cfg, on_line)
+
+    monkeypatch.setattr(agents.AgentRun, '__init__', spy)
+    iris.plan('@think', '@key a', '@key b', '@key c', '@done')
+    iris.start(max_steps=6)
+    iris.run('schwierige Aufgabe')
+    assert seen == ['low', 'high', 'low', 'medium', 'medium'], seen
 
 
 # ---- language and look --------------------------------------------------------------

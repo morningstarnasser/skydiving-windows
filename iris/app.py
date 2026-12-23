@@ -3,7 +3,7 @@ import pathlib, sys, threading, time, winreg
 from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QMenu, QSystemTrayIcon
-from . import capture, config, control, i18n, realtime, voice
+from . import APP_ID, capture, config, control, i18n, realtime, voice
 from .i18n import t
 from .brain import Brain
 from .engine import Engine
@@ -24,11 +24,15 @@ def set_autostart(on):
     """Add or remove Iris from the programs Windows starts at sign-in (current user only)."""
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as key:
         if on:
-            exe = sys.executable.replace('python.exe', 'pythonw.exe')
-            winreg.SetValueEx(key, 'Iris', 0, winreg.REG_SZ, f'"{exe}" "{config.home() / "iris_pc.py"}"')
+            if getattr(sys, 'frozen', False):            # installed app
+                command = f'"{sys.executable}"'
+            else:
+                exe = sys.executable.replace('python.exe', 'pythonw.exe')
+                command = f'"{exe}" "{pathlib.Path(__file__).resolve().parent.parent / "iris_pc.py"}"'
+            winreg.SetValueEx(key, APP_ID, 0, winreg.REG_SZ, command)
         else:
             try:
-                winreg.DeleteValue(key, 'Iris')
+                winreg.DeleteValue(key, APP_ID)
             except FileNotFoundError:
                 pass
 
@@ -44,6 +48,7 @@ class IrisApp(QObject):
         theme.apply(self.cfg.get('theme', 'blue'))
         self.store = Store(config.data_dir() / 'iris.db')
         self.engine = Engine(self.cfg, self.store, input_backend)
+        threading.Thread(target=control.installed_apps, daemon=True).start()     # program names, ready before the first session
         self.brain = Brain(self.store, config.data_dir(), enabled=self.cfg.get('use_memory', True),
                            mode=self.cfg.get('memory_engine', 'mem0'))
         self.vault = Vault(self.cfg.get('vault_dir'))
@@ -56,6 +61,7 @@ class IrisApp(QObject):
         self.recorder = voice.Recorder(config.data_dir() / 'last_mic.wav')
         self.settings = self.log_window = self.intro = self.tray = None
         self.call, self._call_factory, self._screen_calls = None, call_factory or self._new_call, {}
+        self._spoken = []                                # what the user said lately: (time, words)
         self.messages = []                               # shortcut problems, shown in the tray
 
         self.panel = LauncherPanel(self.store.history, self.cfg['keep_focus'], self.cfg['show_cloud'])
@@ -166,6 +172,7 @@ class IrisApp(QObject):
         self.speaker.hush()
         if self.call and not voice_input:
             self.store.log('getippt', text.strip())
+            self._spoken.append((time.time(), text.strip()))
             self.call.send_text(text.strip())        # typing and talking mix freely during a call
             return None
         return self.engine.submit(text.strip(), voice_input)
@@ -283,6 +290,8 @@ class IrisApp(QObject):
 
     def _user_spoke(self, text):
         self.store.log('gehört', text)
+        self._spoken.append((time.time(), text))
+        del self._spoken[:-6]
         if self.panel.notice.rstrip().endswith('?'):
             self.panel.show_notice('')               # the user has reacted to the question: it has done its job
 
@@ -322,7 +331,10 @@ class IrisApp(QObject):
                 self.engine.steer(args['task'])
                 self.call.tool_result(call_id, 'übernommen, die laufende Aufgabe wird angepasst', respond=False)
             else:
-                self._screen_calls[self.engine.submit(args['task'], True, args.get('title', ''))] = call_id
+                # The speech model cannot see the screen and tends to embroider. The user's own words go along.
+                said = ' '.join(words for at, words in self._spoken if time.time() - at < 20)
+                self._spoken = []
+                self._screen_calls[self.engine.submit(args['task'], True, args.get('title', ''), said)] = call_id
         elif name == 'act' and args.get('commands'):
             self.engine.act(args['commands'], lambda result: self._acted.emit(call_id, result))
         elif name == 'vault' and args.get('query'):

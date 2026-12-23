@@ -16,3 +16,8 @@ venv/
 .env
 *.key
 *.pem
+
+# Build
+packaging/.venv/
+packaging/out/
+packaging/*.log

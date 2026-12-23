@@ -366,11 +366,11 @@ class SettingsWindow(QWidget):
 
     def _speed_combo(self):
         """Presets for pointer speed and typing delay; the two fields below stay editable."""
-        presets = {'deliberate': (1200, 25), 'balanced': (9000, 4), 'fast': (30000, 0)}
+        presets = {'deliberate': (1200, 25), 'balanced': (9000, 12), 'fast': (30000, 8)}
         combo = QComboBox()
         for key, label in (('deliberate', t('Bedächtig')), ('balanced', t('Ausgewogen')), ('fast', t('Schnell')), ('custom', t('Eigene Werte'))):
             combo.addItem(label, key)
-        current = (int(self.cfg.get('cursor_speed', 9000)), int(self.cfg.get('text_event_delay_ms', 4)))
+        current = (int(self.cfg.get('cursor_speed', 9000)), int(self.cfg.get('text_event_delay_ms', 12)))
         combo.setCurrentIndex(combo.findData(next((k for k, val in presets.items() if val == current), 'custom')))
 
         def apply(_index):

@@ -1,5 +1,5 @@
 """Pointer and keyboard input through Win32 SendInput. Coordinates are physical screen pixels."""
-import ctypes, math, os, subprocess, threading, time
+import ctypes, math, os, shutil, subprocess, threading, time
 from ctypes import wintypes
 
 user32 = ctypes.WinDLL('user32', use_last_error=True)
@@ -116,7 +116,7 @@ class RealInput:
         delta = 120 * amount * (1 if direction in ('up', 'right') else -1)
         self._mouse(0x1000 if direction in ('left', 'right') else 0x0800, delta)
 
-    def type_text(self, text, delay_ms=4):
+    def type_text(self, text, delay_ms=12):
         for ch in text:
             if ch == '\n':
                 self.key('enter')
@@ -183,6 +183,14 @@ class RecordingInput:
         self.calls.append(('open', target))
         return True
 
+    def close_target(self, target=''):
+        self.calls.append(('close', target))
+        return 1
+
+    def switch_target(self, target):
+        self.calls.append(('switch', target))
+        return True
+
 
 def glide(start, end, speed):
     """Eased points from start to end; duration follows distance / speed (px per second)."""
@@ -194,7 +202,7 @@ def glide(start, end, speed):
         yield start[0] + (end[0] - start[0]) * e, start[1] + (end[1] - start[1]) * e
 
 
-APPS = {'rechner': 'calc', 'taschenrechner': 'calc', 'calculator': 'calc', 'editor': 'notepad', 'notizblock': 'notepad',
+APPS = {'vs code': 'code', 'vscode': 'code', 'visual studio code': 'code', 'rechner': 'calc', 'taschenrechner': 'calc', 'calculator': 'calc', 'editor': 'notepad', 'notizblock': 'notepad',
         'texteditor': 'notepad', 'explorer': 'explorer', 'datei-explorer': 'explorer', 'dateiexplorer': 'explorer',
         'einstellungen': 'ms-settings:', 'settings': 'ms-settings:', 'terminal': 'wt', 'eingabeaufforderung': 'cmd',
         'paint': 'mspaint', 'browser': 'https://www.google.com', 'task-manager': 'taskmgr', 'taskmanager': 'taskmgr'}
@@ -307,6 +315,126 @@ def bring_to_front(exe_name):
     return True
 
 
+_apps = {'at': 0.0, 'found': {}}
+_NOT_A_PROGRAM = ('uninstall', 'deinstall', 'readme', 'read me', 'help', 'hilfe', 'website', 'license', 'lizenz', 'documentation',
+                  'dokumentation', 'release notes', 'manual', 'handbuch', 'changelog', 'faq', 'support', 'repair', 'reparieren')
+
+
+def installed_apps(max_age=600):
+    """Programs the user can start, by the name the Start menu shows. {name: what to start}.
+
+    Windows' own list (Get-StartApps) also knows Store apps, which have no shortcut file; the shortcut folders are the
+    fallback when PowerShell is not available.
+    """
+    if time.time() - _apps['at'] < max_age and _apps['found']:
+        return _apps['found']
+    found = {}
+    try:
+        out = subprocess.run(['powershell', '-NoProfile', '-NonInteractive', '-Command',
+                              '[Console]::OutputEncoding=[Text.Encoding]::UTF8; Get-StartApps | ForEach-Object { $_.Name + [char]9 + $_.AppID }'],
+                             capture_output=True, timeout=15, creationflags=0x08000000).stdout.decode('utf-8', 'replace')
+        for line in out.splitlines():
+            label, _, app_id = line.strip().partition('\t')
+            if label and app_id and not any(word in label.lower() for word in _NOT_A_PROGRAM):
+                found.setdefault(label, 'shell:AppsFolder\\' + app_id)
+    except (OSError, subprocess.SubprocessError):
+        pass
+    roots = [os.path.join(os.environ.get('APPDATA', ''), r'Microsoft\Windows\Start Menu\Programs'),
+             os.path.join(os.environ.get('ProgramData', ''), r'Microsoft\Windows\Start Menu\Programs'),
+             os.path.join(os.path.expanduser('~'), 'Desktop'), os.path.join(os.environ.get('PUBLIC', ''), 'Desktop')]
+    for number, root in enumerate(roots):
+        if not root or not os.path.isdir(root):
+            continue
+        for folder, _dirs, files in (os.walk(root) if number < 2 else [(root, [], os.listdir(root))]):
+            for name in files:
+                label, ext = os.path.splitext(name)
+                if ext.lower() not in ('.lnk', '.url', '.appref-ms') or any(word in label.lower() for word in _NOT_A_PROGRAM):
+                    continue
+                label = label.replace(' - Verknüpfung', '').replace(' - Shortcut', '').strip()
+                found.setdefault(label, os.path.join(folder, name))
+    _apps['at'], _apps['found'] = time.time(), found
+    return found
+
+
+def start_app(entry):
+    """Start what installed_apps() returned for a name."""
+    if entry.startswith('shell:AppsFolder'):
+        subprocess.Popen(['explorer.exe', entry], creationflags=0x08000000)
+    else:
+        os.startfile(entry)
+
+
+def find_app(name, fuzzy=True):
+    """The shortcut that best fits a spoken or typed program name, or None. Tolerates what speech recognition makes of a name."""
+    import difflib
+    apps = installed_apps()
+    by_lower = {label.lower(): path for label, path in apps.items()}
+    key = name.strip().strip('"').lower()
+    if key in by_lower:
+        return by_lower[key]
+    starts = sorted((label for label in by_lower if label.startswith(key + ' ') or key.startswith(label + ' ')), key=len)
+    if starts:
+        return by_lower[starts[0]]
+    if not fuzzy:
+        return None
+    close = difflib.get_close_matches(key, list(by_lower), n=1, cutoff=0.7)
+    return by_lower[close[0]] if close else None
+
+
+def _windows_of(target):
+    """Visible top-level windows that belong to a program name or carry the text in their title."""
+    wanted = os.path.basename(resolve_app(target)).lower().removesuffix('.exe')
+    aliases = {wanted, target.strip().strip('"').lower()}
+    found = []
+
+    def each(hwnd, _):
+        if user32.IsWindowVisible(hwnd) and user32.GetWindowTextLengthW(hwnd) and not user32.GetWindow(hwnd, 4):
+            buf = ctypes.create_unicode_buffer(512)
+            user32.GetWindowTextW(hwnd, buf, 512)
+            exe = os.path.basename(_exe_of(hwnd)).lower().removesuffix('.exe')
+            if exe in ('explorer',) and buf.value in ('Program Manager', ''):
+                return True                                # the desktop itself is not a window to close
+            if exe in aliases or any(a and a in buf.value.lower() for a in aliases):
+                found.append(hwnd)
+        return True
+
+    proc = ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)(each)
+    user32.EnumWindows(proc, 0)
+    return found
+
+
+def _to_front(hwnd):
+    if user32.IsIconic(hwnd):
+        user32.ShowWindow(hwnd, 9)
+    user32.keybd_event(0x12, 0, 0, 0)
+    user32.keybd_event(0x12, 0, 2, 0)
+    user32.SetForegroundWindow(hwnd)
+
+
+def close_target(target=''):
+    """Close windows the regular way (as the X button does, so a program can still ask about unsaved work).
+
+    Without a target: the window in front. Returns how many windows were asked to close.
+    """
+    if os.getpid() and target.strip().lower() in ('iris', 'skydiving windows'):
+        raise OSError('Iris does not close itself this way; the user ends it from the tray menu')
+    windows = _windows_of(target) if target.strip() else [h for h in [foreground()] if h and foreground_title() not in ('', 'Program Manager')]
+    for hwnd in windows:
+        user32.PostMessageW(hwnd, 0x0010, 0, 0)            # WM_CLOSE
+    time.sleep(0.5)
+    return len(windows)
+
+
+def switch_target(target):
+    """Bring the window of a running program (or one with this text in its title) to the front."""
+    windows = _windows_of(target)
+    if not windows:
+        return False
+    _to_front(windows[0])
+    time.sleep(0.4)
+    return True
+
+
 def browser_in_use():
     """The browser the user is working in: the one in front, else the one last used through Iris."""
     exe = foreground_exe()
@@ -321,8 +449,34 @@ def open_target(target, wait=6.0):
     Typing right after a launch used to land nowhere, because the window was not there yet.
     Raises OSError when Windows cannot start the target.
     """
-    target = resolve_app(target)
     before, title = foreground(), foreground_title()
+    program, _, argument = target.strip().partition(' ')
+    launcher = shutil.which(resolve_app(program)) if argument.strip() else None
+    if launcher and (os.path.exists(argument.strip().strip('"')) or argument.strip().lower().startswith(('http://', 'https://'))):
+        # "@open code C:\\project": a program and what it should open
+        what = argument.strip().strip('"')
+        # an editor gets its own window for a folder: the project the user has open must stay as it is
+        own = ' -n' if os.path.isdir(what) and os.path.basename(launcher).lower().split('.')[0] in ('code', 'cursor', 'codium', 'code-insiders') else ''
+        subprocess.Popen(f'cmd /c ""{launcher}"{own} "{what}""', creationflags=0x08000000)
+        end = time.time() + wait
+        while time.time() < end:
+            if foreground() != before or foreground_title() != title:
+                time.sleep(0.8)
+                return True
+            time.sleep(0.05)
+        return bring_to_front(os.path.basename(launcher).rsplit('.', 1)[0] + '.exe') or True
+    target = resolve_app(target)
+    if not any(c in target for c in '\\/:.'):        # the Start menu comes before the search path: "Claude" is the app, not a console tool
+        known = find_app(target, fuzzy=False)        # a bare name the Start menu knows: start exactly that
+        if known:
+            start_app(known)
+            end = time.time() + wait
+            while time.time() < end:
+                if foreground() != before:
+                    time.sleep(0.6)
+                    return True
+                time.sleep(0.05)
+            return bool(switch_target(target))
     browser = browser_in_use()
     if os.path.basename(target).lower() in _BROWSER_EXES:
         _last_browser['exe'] = target
@@ -343,7 +497,10 @@ def open_target(target, wait=6.0):
         os.startfile(target)
     except OSError:
         done = subprocess.run(['cmd', '/c', 'start', '', target], capture_output=True, creationflags=0x08000000)
-        if done.returncode != 0:
+        shortcut = find_app(target) if done.returncode != 0 else None      # the name as the user sees it, also misheard
+        if shortcut:
+            start_app(shortcut)
+        elif done.returncode != 0:
             raise OSError(f'Windows kennt „{target}“ nicht. Öffne es über die Suche: @key win, @type NAME, @key enter') from None
     program = os.path.basename(target).lower() if target.lower().endswith('.exe') else os.path.basename(target).lower() + '.exe'
     end = time.time() + wait

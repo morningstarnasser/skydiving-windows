@@ -202,6 +202,18 @@ def test_text_reply_appears_on_screen_without_any_audio(call):
     assert not player.playing and app.panel.pill_text() == 'Ich höre zu'
 
 
+def test_session_knows_the_programs_on_this_pc_so_spoken_names_are_matched(call):
+    _iris, _app, server, _player = call
+    session = server.of('session.update')[0]['session']
+    assert 'Programme auf diesem PC: Brave, Claude, Orca, Visual Studio Code.' in session['instructions']
+    assert 'Claude' in session['audio']['input']['transcription']['prompt']
+    many = [f'Programm Nummer {n} mit langem Namen' for n in range(400)]
+    assert len(realtime.LiveCall._hint(many)) <= 1024, 'a longer hint makes the API refuse the whole session'
+    assert '@close' in next(t for t in session['tools'] if t['name'] == 'act')['description']
+    screen = next(t for t in session['tools'] if t['name'] == 'screen')
+    assert 'Wort für Wort' in screen['parameters']['properties']['task']['description'], 'a shortened relay loses what the user asked for'
+
+
 def test_session_asks_for_text_replies_by_default_and_speech_when_enabled(iris):
     server = SpeechServer()
     app = iris.start(voice_mode='live', call_factory=lambda: realtime.LiveCall(iris.app.cfg, url=server.url, headers={}))
@@ -340,6 +352,14 @@ def test_expired_sign_in_ends_the_call_with_a_clear_message(call):
     assert 'OPENAI_API_KEY' in app.panel.notice
 
 
+def test_refused_session_setup_ends_the_call_instead_of_running_without_tools(call):
+    _iris, app, server, _player = call
+    server.send({'type': 'error', 'error': {'code': 'string_above_max_length', 'param': 'session.audio.input.transcription.prompt',
+                                            'message': 'string too long'}})
+    wait_until(lambda: app.call is None, 5, 'call to end')
+    assert 'string too long' in app.panel.notice
+
+
 def test_without_sign_in_iris_falls_back_to_dictation(iris, monkeypatch):
     def refuse():
         raise PermissionError(realtime.LOGIN_HINT)
@@ -424,3 +444,21 @@ def test_saying_wait_and_continue_holds_and_releases_the_running_task(call):
     assert outputs['call_wait'] == 'angehalten' and outputs['call_go'] == 'läuft weiter'
     server.call_tool('pace', {'speed': 'schnell'}, 'call_pace')
     wait_until(lambda: app.cfg['cursor_speed'] == 30000, 3, 'faster pace')
+
+
+def test_users_own_words_reach_the_working_loop_and_outrank_what_the_speech_model_made_of_them(call):
+    """Seen in real use: "play the first song" on an open YouTube page became "open YouTube in a new tab ..."."""
+    iris, app, server, _player = call
+    iris.plan('@click 100,50\n@done')
+    server.send({'type': 'conversation.item.input_audio_transcription.completed', 'transcript': 'Das erste Lied laufen lassen.'})
+    wait_until(lambda: app._spoken, 5, 'transcript')
+    server.call_tool('screen', {'task': 'Im aktiven Chrome-Fenster YouTube in einem neuen Tab öffnen und das erste Lied abspielen.',
+                                'title': 'Erstes Lied abspielen'})
+    wait_until(lambda: server.of('conversation.item.create'), 20, 'tool result')
+    prompt = iris.prompts()[0]
+    assert 'word for word' in prompt and '"Das erste Lied laufen lassen."' in prompt
+    assert prompt.index('Das erste Lied laufen lassen.') < prompt.index('neuen Tab öffnen'), "the user's words come first"
+    assert 'CANNOT see the screen' in prompt and 'Ignore every such addition' in prompt and 'LOOK FIRST' in prompt
+    session = server.of('session.update')[0]['session']
+    described = next(tool['description'] for tool in session['tools'] if tool['name'] == 'screen')
+    assert 'unverändert' in described and 'kein „neuer Tab“' in described

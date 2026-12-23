@@ -1,5 +1,5 @@
 """Settings and data locations. IRIS_HOME overrides the folder (used by the tests)."""
-import json, os, pathlib
+import json, os, pathlib, sys
 
 DEFAULTS = {
     # Agent
@@ -16,7 +16,7 @@ DEFAULTS = {
     'voice_max_seconds': 30, 'voice_silence_ms': 900, 'voice_wait_seconds': 8, 'mic_seconds': 5,
     # Control
     'do_actions': True, 'cursor_style': 'iris', 'pointer_size': 22, 'cursor_speed': 9000,
-    'pointer_quiet_ms': 700, 'takeover_wait_ms': 1500, 'review_ms': 4000, 'click_settle_ms': 150, 'text_event_delay_ms': 4, 'see_iris': False,
+    'pointer_quiet_ms': 700, 'takeover_wait_ms': 1500, 'review_ms': 4000, 'click_settle_ms': 150, 'text_event_delay_ms': 12, 'live_app_names': True, 'see_iris': False,
     'display': 'all', 'capture_max_px': 1600,
     # Recordings and memory
     'save_recordings': False, 'recordings_dir': '', 'use_memory': True, 'memory_engine': 'mem0', 'vault_dir': '',
@@ -26,8 +26,17 @@ DEFAULTS = {
 
 
 def home():
+    """Where settings and data live: IRIS_HOME if set, the user's app data folder for the installed app,
+    else the folder of the source tree."""
     env = os.environ.get('IRIS_HOME')
-    return pathlib.Path(env) if env else pathlib.Path(__file__).resolve().parent.parent
+    if env:
+        return pathlib.Path(env)
+    if getattr(sys, 'frozen', False):                    # installed app: the program folder is not for data
+        from . import APP_ID
+        folder = pathlib.Path(os.environ.get('LOCALAPPDATA', pathlib.Path.home())) / APP_ID
+        folder.mkdir(parents=True, exist_ok=True)
+        return folder
+    return pathlib.Path(__file__).resolve().parent.parent
 
 
 def data_dir():
@@ -60,6 +69,8 @@ def load():
     except (OSError, ValueError):
         stored = {}
     cfg.update(stored)
+    if int(cfg.get('text_event_delay_ms') or 0) < 8:
+        cfg['text_event_delay_ms'] = 12      # measured: below 8 ms the Windows 11 editor loses characters
     cfg['models'] = dict(DEFAULTS['models'], **(stored.get('models') or {}))
     if stored.get('model') and stored.get('agent', 'codex') not in (stored.get('models') or {}):
         cfg['models'][stored.get('agent', 'codex')] = stored['model']      # setting from the first PC version
