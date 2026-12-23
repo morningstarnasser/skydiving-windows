@@ -3,7 +3,7 @@ import pathlib, sys, threading, time, winreg
 from PySide6.QtCore import QObject, QTimer, Signal
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QMenu, QSystemTrayIcon
-from . import APP_ID, capture, config, control, i18n, realtime, voice
+from . import agents, APP_ID, capture, config, control, i18n, realtime, voice
 from .i18n import t
 from .brain import Brain
 from .engine import Engine
@@ -55,6 +55,7 @@ class IrisApp(QObject):
         self.engine.brain, self.engine.vault = self.brain, self.vault
         if isinstance(self.engine.input, control.RealInput):
             self.engine.watch = control.UserWatch()     # lets Iris pause the moment the user takes over
+        self.brain.pick_model = lambda: agents.resolve_model(self.cfg, 'direct', max_age=600)[0]
         self.brain.warm()
         self.transcriber = transcriber or voice.transcribe
         self.speaker = voice.Speaker()
@@ -410,12 +411,21 @@ class IrisApp(QObject):
     def open_settings(self):
         self.settings = SettingsWindow(self.cfg, self.store, self.brain)
         self.settings.saved.connect(self.apply_settings)
+        self.settings.agent_chosen.connect(self.choose_agent)
         self.settings.onboarding_requested.connect(self.open_onboarding)
         self.settings.log_requested.connect(self.open_log)
         self.settings.show()
         self.settings.raise_()
         self.settings.activateWindow()
         return self.settings
+
+    def choose_agent(self, agent, models):
+        """Agent and model count from the moment they are picked, without 'Save', also for a task that is running."""
+        if agent == self.cfg.get('agent') and models == self.cfg.get('models'):
+            return
+        self.cfg['agent'], self.cfg['models'] = agent, dict(models)
+        config.save(self.cfg)
+        self.engine._agent = None                    # a running task goes on with the new choice from its next step
 
     def apply_settings(self, new):
         autostart_changed = bool(new.get('autostart')) != bool(self.cfg.get('autostart'))

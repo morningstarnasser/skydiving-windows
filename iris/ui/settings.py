@@ -87,6 +87,7 @@ def hint(text):
 
 class SettingsWindow(QWidget):
     saved = Signal(dict)
+    agent_chosen = Signal(str, dict)       # picked by the user: takes effect at once
     memory_cleared = Signal()
     onboarding_requested = Signal()
     log_requested = Signal()
@@ -199,7 +200,9 @@ class SettingsWindow(QWidget):
         self.agent_group, self.agent_box = QButtonGroup(self), QVBoxLayout()
         self.agent_box.setSpacing(2)
         self.model = QComboBox()
-        self.model.setEditable(True)
+        self.model.setMinimumWidth(320)
+        self.model.setMaxVisibleItems(18)
+        self.model.activated.connect(lambda _i: self._choice_made())
         self.model.setAccessibleName(t('Modell'))
         self.model_note = QLabel('', objectName='dim')
         self.custom_cmd = QLineEdit(self.cfg.get('custom_cmd') if isinstance(self.cfg.get('custom_cmd'), str) else '')
@@ -230,6 +233,7 @@ class SettingsWindow(QWidget):
         ]
 
     def _fill_agents(self, refresh):
+        current = self._chosen_agent()             # read before the buttons are replaced, or the choice is lost
         while self.agent_box.count():
             item = self.agent_box.takeAt(0)
             if item.widget():
@@ -237,7 +241,6 @@ class SettingsWindow(QWidget):
                 item.widget().deleteLater()
         probe = dict(self.cfg, custom_cmd=self.custom_cmd.text().strip() or self.cfg.get('custom_cmd'))
         self.detected = agents.detect(refresh=refresh, cfg=probe)
-        current = self._chosen_agent() if self.agent_group.buttons() else self.cfg.get('agent', 'direct')
         for a in self.detected:
             state = t('angemeldet') if a['logged_in'] else (t('nicht eingerichtet') if a['id'] == 'custom' else t('nicht gefunden'))
             radio = QRadioButton(f"{t(a['label'])}{t('  (Standard)') if a['id'] == 'direct' else ''}   ·   {state}")
@@ -245,6 +248,7 @@ class SettingsWindow(QWidget):
             radio.setEnabled(a['logged_in'] or a['id'] in (current, 'custom'))
             radio.setChecked(a['id'] == current)
             radio.toggled.connect(self._agent_changed)
+            radio.clicked.connect(lambda _on: self._choice_made())
             self.agent_group.addButton(radio)
             self.agent_box.addWidget(radio)
         self._agent_changed()
@@ -259,15 +263,15 @@ class SettingsWindow(QWidget):
             self._model_map = {a: agents.model_for(self.cfg, a) for a in agents.ORDER}
             self._model_agent = None
             self._models_ready.connect(self._show_models)
-            self.model.lineEdit().textEdited.connect(lambda _text: setattr(self, '_model_typed', True))
             self._model_timer = QTimer(self, interval=60000)       # keep the list current while the window is open
             self._model_timer.timeout.connect(self.refresh_models)
             self._model_timer.start()
         if self._model_agent:
-            self._model_map[self._model_agent] = self.model.currentText().strip()
+            self._model_map[self._model_agent] = self._current_model()
         self._model_agent = self._chosen_agent()
         self._model_typed = False                 # a stored name is checked against the list, a typed one is kept
         self.model.clear()
+        self._set_editable(True)                  # free text until the list is there
         self.model.setEditText(self._model_map.get(self._model_agent, ''))
         self.model_note.setText(t('Modelle werden abgerufen …'))
         self.refresh_models()
@@ -280,20 +284,54 @@ class SettingsWindow(QWidget):
     def _show_models(self, agent, names):
         if agent != self._model_agent:
             return                                  # the user switched agents while the list was loading
-        typed = self.model.currentText().strip()
+        typed = self._current_model()
         self.model.clear()
-        self.model.addItems(names)
+        if names:
+            self.model.addItem(t('Automatisch (immer das neueste)') if agent == 'direct' else t('Standardmodell des Agenten'), '')
+            for name in names:
+                self.model.addItem(name + (t('   ·   Kontingent aufgebraucht') if agents.limited(name) else ''), name)
         if typed and names and typed not in names and not self._model_typed:
             self.model_note.setText(t('„') + typed + t('“ gibt es nicht mehr und wurde entfernt.'))
             typed = ''
         else:
             self.model_note.setText(f"{len(names)}{t(' Modelle, gerade abgerufen.')}" if names else
                                     t('Dieser Agent meldet keine Modellliste; ein Name lässt sich frei eintragen.'))
-        self.model.setEditText(typed)
+        index = self.model.findData(typed) if names else -1
+        self._set_editable(not names or index < 0)         # a plain drop-down list as soon as there is something to pick from
+        if index >= 0:
+            self.model.setCurrentIndex(index)
+        else:
+            self.model.setEditText(typed)
+
+    def _set_editable(self, on):
+        if on == self.model.isEditable():
+            return
+        self.model.setEditable(on)
+        if on:
+            self.model.lineEdit().textEdited.connect(lambda _text: setattr(self, '_model_typed', True))
+            self.model.lineEdit().editingFinished.connect(self._typing_done)
+
+    def _typing_done(self):
+        if self._model_typed:
+            self._choice_made()
+
+    def _current_model(self):
+        """The model name behind the field: '' for the automatic entry."""
+        text = self.model.currentText().strip()
+        index = self.model.findText(text) if text else -1
+        return (self.model.itemData(index) or '') if index >= 0 else text
+
+    def _choice_made(self):
+        models = self._models()
+        self.cfg['agent'], self.cfg['models'] = self._chosen_agent(), models
+        self.agent_chosen.emit(self.cfg['agent'], dict(models))
+        self.message.setStyleSheet('color: #7CE0A3;')
+        self.message.setText(t('Übernommen: ') + (self._current_model() or self.model.currentText() or t(agents.LABELS.get(self.cfg['agent'], self.cfg['agent']))))
 
     def _models(self):
-        self._model_map[self._model_agent] = self.model.currentText().strip()
-        return {a: m for a, m in self._model_map.items() if m}
+        self._model_map[self._model_agent] = self._current_model()
+        # an empty choice is stored where the default would otherwise come back
+        return {a: m for a, m in self._model_map.items() if m or a in config.DEFAULTS['models']}
 
     def _voice(self):
         self.language = QComboBox()

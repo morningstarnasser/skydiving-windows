@@ -30,6 +30,7 @@ class Brain:
         self.store, self.dir, self._agents = store, pathlib.Path(data_dir) / 'mem0', agents_module
         self.enabled, self._mem, self._lock, self.problem = enabled, None, threading.Lock(), ''
         self.mode, self._pending, self._known = mode, [], None
+        self.pick_model = None                 # set by the app: the model chosen in the settings
 
     def warm(self):
         """Load mem0 in the background so the first request does not wait for it."""
@@ -139,6 +140,10 @@ class Brain:
         if mem is None:
             return
         try:
+            model = self.pick_model() if self.pick_model else ''
+            config = getattr(getattr(mem, 'llm', None), 'config', None)
+            if model and config is not None:
+                config.model = model                   # follow the settings and leave out a route without quota
             with self._lock:
                 mem.add([{'role': 'user', 'content': request},
                          {'role': 'assistant', 'content': outcome or 'erledigt'}], user_id=USER)

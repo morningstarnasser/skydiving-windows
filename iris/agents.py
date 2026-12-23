@@ -155,31 +155,71 @@ def _newest_codex(routes):
     return max(best)[1] if best else ''
 
 
-def best_route(routes):
-    """The route to work with when the chosen one is gone: the newest of the default family, else a comparable one.
+_limits = {}                     # 'codex/' (whole provider) or a model name -> time until which it is not tried
 
-    Order: newest codex/gpt-N-sol, newest Claude Sonnet, newest Claude Opus, newest OpenAI gpt model, else the first offered.
+
+def note_limit(model, status, body):
+    """Remember that a route has no quota left, so the next steps do not run into it again. True if it was a limit.
+
+    A used-up allowance concerns the whole provider ('codex/'), a plain "too many requests" only that model for a minute.
+    It is tried again after ten minutes at the latest: a quota can be topped up early.
     """
+    text = body.lower()
+    spent = any(word in text for word in ('usage_limit', 'usage limit', 'insufficient_quota', 'billing', 'credits'))
+    if status not in (402, 429) and not spent:
+        return False
+    wait = re.search(r'"reset_seconds":\s*(\d+)', body)
+    seconds = min(int(wait.group(1)) if wait else (600 if spent else 60), 600)
+    provider = model.split('/')[0] + '/' if '/' in model else model
+    _limits[provider if spent else model] = time.time() + max(seconds, 5)
+    return True
+
+
+def limited(model):
+    """True while a route is known to have no quota left."""
+    now = time.time()
+    return any(until > now and (model == name or (name.endswith('/') and model.startswith(name))) for name, until in _limits.items())
+
+
+def best_route(routes, like=''):
+    """The newest usable route. Routes without quota are left out.
+
+    Order: the newest model of the same family as `like` (claude/claude-sonnet-...), newest codex/gpt-N-sol, newest
+    Claude Sonnet, newest Claude Opus, newest OpenAI gpt model, else the first offered.
+    """
+    routes = [r for r in routes if not limited(r)]
+
     def newest(pattern):
         found = [(float(m.group(1).replace('-', '.')), r) for r in routes if (m := re.fullmatch(pattern, r))]
         return max(found)[1] if found else ''
-    return (_newest_codex(routes) or newest(r'claude/claude-sonnet-(\d+(?:-\d)?)') or newest(r'claude/claude-opus-(\d+(?:-\d)?)')
+    family = re.fullmatch(r'(.*?claude-[a-z]+-)\d.*', like)
+    same = newest(re.escape(family.group(1)) + r'(\d+(?:-\d)?)') if family else ''
+    return (same or _newest_codex(routes) or newest(r'claude/claude-sonnet-(\d+(?:-\d)?)') or newest(r'claude/claude-opus-(\d+(?:-\d)?)')
             or newest(r'(?:openai/)?gpt-(\d+(?:\.\d+)?)(?:-[a-z]+)?') or (routes[0] if routes else ''))
 
 
 def resolve_model(cfg, agent_id, max_age=60):
-    """Chosen model if the agent still offers it; otherwise a current replacement.
+    """Chosen model if the agent still offers it and it has quota; otherwise a current replacement.
 
-    Returns (model, note). note is '' or a sentence saying which model was dropped.
-    An empty or unreachable catalogue never overrides the user's choice.
+    Returns (model, note). note is '' or a sentence saying what was replaced and why. On the direct route an empty
+    choice means "always the newest". An unreachable catalogue never overrides the user's choice, and a used-up quota
+    only does when switching automatically is allowed.
     """
     chosen = model_for(cfg, agent_id)
-    if not chosen:
+    if not chosen and agent_id != 'direct':
         return '', ''
     offered = model_choices(agent_id, max_age)
-    if not offered or chosen in offered:
+    if not chosen:
+        return best_route(offered), ''
+    if not offered:
         return chosen, ''
-    replacement = (best_route(offered) if agent_id == 'direct' else _newest_codex(offered) if agent_id == 'codex'
+    if chosen in offered:
+        if agent_id == 'direct' and limited(chosen) and cfg.get('auto_fallback', True):
+            other = best_route(offered)
+            if other:
+                return other, f'Kontingent für {chosen} ist aufgebraucht, nehme {other}'
+        return chosen, ''
+    replacement = (best_route(offered, like=chosen) if agent_id == 'direct' else _newest_codex(offered) if agent_id == 'codex'
                    else (offered[0] if agent_id == 'ollama' else ''))
     return replacement, f'Modell {chosen} gibt es nicht mehr, nehme {replacement or "das Standardmodell"}'
 
@@ -257,7 +297,7 @@ class AgentRun:
         self.agent_id, self.prompt, self.model, self.image = agent_id, prompt, model, image
         self.workdir, self.cfg, self.on_line = workdir, cfg or {}, on_line
         self.proc = self._resp = None
-        self.cancelled = False
+        self.cancelled = self.limit = False
         self.stderr = ''
 
     def cancel(self):
@@ -376,10 +416,15 @@ class AgentRun:
                     self._resp.read()
                     continue                           # this route does not take the setting: ask again without it
                 if self._resp.status >= 400:
-                    self.stderr = f'HTTP {self._resp.status}: {self._resp.read()[:300].decode("utf-8", "replace")}'
+                    answer = self._resp.read()[:4000].decode('utf-8', 'replace')
+                    self.stderr = f'HTTP {self._resp.status}: {answer[:300]}'
+                    self.limit = note_limit(body['model'], self._resp.status, answer)
                     break
                 return 0, self._emit_stream(pieces())
-            except (OSError, ValueError, http.client.HTTPException) as e:
+            except (OSError, ValueError, AttributeError, http.client.HTTPException) as e:
+                # AttributeError: cancel() closes the reply from another thread while this one is reading it
+                if isinstance(e, AttributeError) and not self.cancelled:
+                    raise
                 self.stderr = str(e)
                 _drop_connection()
                 if self.cancelled or attempt == 3:

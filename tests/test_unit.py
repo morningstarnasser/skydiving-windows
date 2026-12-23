@@ -318,3 +318,28 @@ def test_when_the_chosen_model_family_is_gone_a_comparable_route_takes_over(monk
     assert agents.best_route(offered + ['codex/gpt-7-sol']) == 'codex/gpt-7-sol'
     assert agents.best_route(['claude/claude-opus-5', 'cline/x']) == 'claude/claude-opus-5' and agents.best_route(['cline/x']) == 'cline/x'
     assert agents.best_route([]) == ''
+
+
+def test_quota_limits_cover_the_provider_and_plain_rate_limits_only_the_model():
+    assert agents.note_limit('codex/gpt-6.2-sol', 429, '{"error":{"last_upstream_error":"usage_limit_reached","reset_seconds":9}}')
+    assert agents.limited('codex/gpt-7-sol') and not agents.limited('claude/claude-sonnet-5-6')
+    assert agents.note_limit('cline/kimi-k3', 429, 'rejected') and agents.limited('cline/kimi-k3') and not agents.limited('cline/glm-5.3')
+    assert not agents.note_limit('claude/claude-opus-5', 500, 'broken') and not agents.limited('claude/claude-opus-5')
+    assert agents.best_route(['codex/gpt-7-sol', 'claude/claude-opus-5']) == 'claude/claude-opus-5'
+    assert agents.best_route(['claude/claude-sonnet-6', 'claude/claude-opus-5-6', 'claude/claude-opus-6'], like='claude/claude-opus-5') == 'claude/claude-opus-6'
+
+
+def test_a_correction_while_the_reply_is_streaming_does_not_break_the_task(monkeypatch):
+    """cancel() closes the reply under the reading thread; http.client then raises AttributeError ('peek')."""
+    run = agents.AgentRun('direct', 'x', 'claude/claude-sonnet-5-6')
+
+    class Reply:
+        status = 200
+
+        def __iter__(self):
+            run.cancelled = True
+            raise AttributeError("'NoneType' object has no attribute 'peek'")
+
+    monkeypatch.setattr(agents, '_proxy', lambda: ('http://localhost', 'k'))
+    monkeypatch.setattr(agents, '_open_stream', lambda *a, **k: Reply())
+    assert run.run(5) == (1, '')

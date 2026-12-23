@@ -120,7 +120,7 @@ class Engine(QObject):
         self._written, self._deep = set(), False         # files Iris created this run; whether the agent asked to think
         self.brain = self.vault = self.watch = None       # set by the app
         self._amend, self._steered, self.current = [], False, None
-        self._effort = 'low'
+        self._effort, self._limit_hit = 'low', ''
         self._titles, self._said, self._doing, self._hold = {}, {}, '', threading.Event()
         self._words = ''
         self._memories = []
@@ -318,12 +318,16 @@ class Engine(QObject):
         """One agent turn. If the chosen agent fails outright, move on to the next signed-in one."""
         tried, labels, widened = [self._agent or self.cfg['agent']], agents.LABELS, False
         rc, reply = 1, ''
-        i = 0
+        i = switched = 0
+        self._limit_hit = ''
         while i < len(tried):
             agent_id = tried[i]
             model, note = agents.resolve_model(self.cfg, agent_id)
             if note:
                 self._log('hinweis', note, task_id)
+            if agent_id == 'codex' and i and agents.limited('codex/'):
+                i += 1                                     # a stand-in on the same used-up account would only cost time
+                continue
             model = model or None
             self._run = agents.AgentRun(agent_id, prompt, model, shot.path if shot else None, sess,
                                         dict(self.cfg, direct_effort=self._effort), on_line=on_line)
@@ -336,6 +340,14 @@ class Engine(QObject):
                 return rc, reply
             tail = (self._run.stderr or '').strip().splitlines()[-2:]
             self._log('fehler', f'{agent_id} rc={rc}: ' + ' | '.join(t[:300] for t in tail), task_id)
+            if self._run.limit:
+                self._limit_hit = model or agent_id
+                if agent_id == 'direct' and self.cfg.get('auto_fallback', True) and switched < 3:
+                    other = agents.resolve_model(self.cfg, agent_id)[0]
+                    if other and other != model and not agents.limited(other):
+                        switched += 1                      # another model on the same fast route comes before another program
+                        self.status.emit(t('Kontingent aufgebraucht, nehme ') + other)
+                        continue
             if not widened and self.cfg.get('auto_fallback', True):      # look for stand-ins only once one is needed
                 widened = True
                 tried += [a['id'] for a in agents.available(self.cfg) if a['id'] not in tried and a['id'] != 'custom']
@@ -449,7 +461,8 @@ class Engine(QObject):
             if self._stop.is_set():
                 return 'gestoppt', '\n'.join(said)
             if rc != 0 and not reply:
-                self.said.emit('Kein Agent ist erreichbar. Prüfe die Agenten in den Einstellungen.')
+                self.said.emit(t('Das Kontingent ist aufgebraucht: ') + self._limit_hit + t('. Wähle in den Einstellungen ein anderes Modell.')
+                               if self._limit_hit else 'Kein Agent ist erreichbar. Prüfe die Agenten in den Einstellungen.')
                 return 'Fehler', 'Agent nicht erreichbar'
             done = state['done']
             if rec_dir:

@@ -718,15 +718,66 @@ def test_model_list_is_fetched_fresh_and_vanished_models_are_dropped(iris, monke
     radios = {r.property('agent'): r for r in window.findChildren(QRadioButton)}
     radios['agy'].setEnabled(True)
     radios['agy'].click()
-    wait_until(lambda: window.model.count() == 2, 5, 'model list to load')
+    wait_until(lambda: window.model.count() == 3, 5, 'model list to load')     # default entry plus two
     assert window.model.currentText() == 'gemini-alt'
 
     offered['agy'] = ['gemini-neu', 'gemini-ganz-neu']          # upstream dropped one model and added another
     window.refresh_models()
     wait_until(lambda: window.model.findText('gemini-ganz-neu') >= 0, 5, 'refreshed model list')
-    assert window.model.findText('gemini-alt') == -1 and window.model.currentText() == ''
+    assert window.model.findText('gemini-alt') == -1 and window.model.currentData() == ''
     assert 'gibt es nicht mehr' in window.model_note.text()
     assert window.save() and 'agy' not in iris.saved()['models']
+
+
+def test_agent_and_model_count_as_soon_as_they_are_picked_without_saving(iris, monkeypatch):
+    from iris import agents
+    offered = {'direct': ['claude/claude-opus-5-6', 'claude/claude-sonnet-5-6', 'codex/gpt-6.2-sol'], 'claude': ['claude/claude-sonnet-5-6']}
+    monkeypatch.setattr(agents, 'model_choices', lambda agent, max_age=0: list(offered.get(agent, [])))
+    app = iris.start(agent='direct', models={'direct': 'codex/gpt-6.2-sol'})
+    window = app.open_settings()
+    wait_until(lambda: window.model.count() == 4 and not window.model.isEditable(), 5, 'a real drop-down list')
+    assert window.model.currentData() == 'codex/gpt-6.2-sol'
+    window.model.setCurrentIndex(window.model.findData('claude/claude-opus-5-6'))
+    window.model.activated.emit(window.model.currentIndex())
+    assert iris.saved()['models']['direct'] == app.engine.cfg['models']['direct'] == 'claude/claude-opus-5-6'
+    window.model.setCurrentIndex(0)                                   # automatic
+    window.model.activated.emit(0)
+    assert iris.saved()['models'].get('direct', '') == '' and agents.resolve_model(app.engine.cfg, 'direct')[0] == 'codex/gpt-6.2-sol'
+    radios = {r.property('agent'): r for r in window.findChildren(QRadioButton)}
+    radios['claude'].setEnabled(True)
+    radios['claude'].click()
+    assert iris.saved()['agent'] == app.engine.cfg['agent'] == 'claude'
+    window._fill_agents(refresh=True)                                 # 'detect again' keeps the choice
+    assert window._chosen_agent() == 'claude'
+    window.close()
+    assert iris.saved()['agent'] == 'claude'
+
+
+def test_used_up_quota_switches_to_another_model_on_the_same_route_and_remembers_it(iris, monkeypatch):
+    from iris import agents
+    asked = []
+    monkeypatch.setattr(agents, 'model_choices', lambda agent, max_age=0: ['codex/gpt-6.2-sol', 'codex/gpt-6.1-sol', 'claude/claude-sonnet-5-6'])
+
+    def direct(self, timeout):
+        asked.append(self.model)
+        if self.model.startswith('codex/'):
+            self.stderr = 'HTTP 429'
+            self.limit = agents.note_limit(self.model, 429, '{"error":{"last_upstream_error":"usage_limit_reached","reset_seconds":294398}}')
+            return 1, ''
+        self.on_line('@done')
+        return 0, '@done'
+    monkeypatch.setattr(agents.AgentRun, '_run_direct', direct)
+    app = iris.start(agent='direct', models={'direct': 'codex/gpt-6.2-sol'}, auto_fallback=True)
+    first = iris.run('erste Aufgabe')
+    assert first[3] == 'fertig', first
+    assert iris.run('zweite Aufgabe')[3] == 'fertig'
+    assert asked == ['codex/gpt-6.2-sol', 'claude/claude-sonnet-5-6', 'claude/claude-sonnet-5-6'], asked
+    agents._limits.clear()
+
+    asked.clear()
+    app.cfg['auto_fallback'] = False                                  # the user wants no other model: say so, switch nothing
+    assert iris.run('dritte Aufgabe')[3] == 'Fehler'
+    assert asked == ['codex/gpt-6.2-sol'] and 'Kontingent ist aufgebraucht' in app.panel.notice
 
 
 def test_engine_replaces_a_model_that_no_longer_exists(iris, monkeypatch):

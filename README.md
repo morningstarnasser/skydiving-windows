@@ -134,7 +134,7 @@ The app needs at least one model that can read images.
 | `IRIS_API_BASE` | Optional. Base URL of another compatible endpoint, for example a gateway or a local server (`http://127.0.0.1:8000/v1`). |
 | `IRIS_API_KEY` | Optional. Key for `IRIS_API_BASE`, if it differs from `OPENAI_API_KEY`. |
 
-Then pick a vision-capable model under Settings → Agents. The list is fetched from the API every time the settings open and once a minute after that; models that disappear upstream leave the list, new ones appear. If no model is chosen, the first one the API lists is used.
+Then pick a vision-capable model from the list under Settings → Agents. The choice takes effect at once. "Automatic" always uses the newest suitable model. The list is fetched from the API every time the settings open and once a minute after that; models that disappear upstream leave the list, new ones appear. If the chosen model is gone, the newest of the same family takes over.
 
 **Command-line agents.** If `codex`, `claude`, `agy`, `kimi` or `gemini` are installed and signed in, the app finds them and lists them under Settings → Agents. They take about ten seconds per step because each step starts the tool anew.
 
@@ -142,7 +142,7 @@ Then pick a vision-capable model under Settings → Agents. The list is fetched 
 
 **Your own command.** Any program that reads the prompt on standard input and prints the reply; `{image}` in the command line is replaced by the screenshot path.
 
-If the chosen agent fails outright, the app moves on to the next signed-in one (can be switched off).
+If the chosen agent fails outright, the app moves on to the next signed-in one (can be switched off). When a model's quota is used up, the app first switches to another model on the same direct route and leaves the exhausted one out for up to ten minutes; with the fallback switched off it stops and tells you.
 
 **Voice session.** Uses OpenAI's Realtime API with `OPENAI_API_KEY`. Without a key, the microphone button records one request at a time and transcribes it with a web speech recogniser instead.
 
@@ -215,7 +215,7 @@ Read this before you use it on a PC with sensitive data.
 ## Tests
 
 ```
-python -m pytest                 # 128 tests, about a minute
+python -m pytest                 # 132 tests, about a minute
 python -m pytest -m live         # real agents; needs their sign-ins and network
 python tests/render_shots.py     # every view as PNG into data/shots
 python tools/make_media.py       # regenerate docs/card.png and docs/demo.gif

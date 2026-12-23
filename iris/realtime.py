@@ -277,8 +277,7 @@ class LiveCall(QObject):
                 'audio': {'input': {'format': {'type': 'audio/pcm', 'rate': RATE},
                                     'turn_detection': self._turns(),
                                     'transcription': dict({'model': self.cfg.get('live_transcribe') or 'gpt-4o-mini-transcribe',
-                                                           'language': self.cfg.get('language', 'de-CH')[:2]},
-                                                          **({'prompt': self._hint(names)} if names else {}))},
+                                                           'language': self.cfg.get('language', 'de-CH')[:2]})},
                           'output': {'format': {'type': 'audio/pcm', 'rate': RATE}, 'voice': self.cfg.get('live_voice', 'marin')}},
                 'tools': TOOLS, 'tool_choice': 'auto'}
 
@@ -292,16 +291,6 @@ class LiveCall(QObject):
         except Exception:
             return []
         return [n for n in names if 2 < len(n) < 34][:400]
-
-    @staticmethod
-    def _hint(names, limit=900):
-        """Program names for the transcriber. The API refuses the whole session when this is longer than 1024 characters."""
-        text = 'Programme: '
-        for name in sorted(names, key=len):                # short names first: those are the ones misheard
-            if len(text) + len(name) + 2 > limit:
-                break
-            text += name + ', '
-        return text.rstrip(', ')
 
     def _turns(self):
         """How the model decides that the user has finished a sentence.

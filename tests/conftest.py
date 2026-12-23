@@ -48,7 +48,8 @@ def german_interface():
 def known_programs():
     """A fixed program list instead of asking Windows in every test."""
     import time
-    from iris import control
+    from iris import agents, control
+    agents._limits.clear()
     control._apps.update(at=time.time() + 3600, found={'Claude': 'shell:AppsFolder\\Claude!App', 'Orca': 'C:\\x\\Orca.lnk',
                                                        'Visual Studio Code': 'shell:AppsFolder\\VSCode', 'Brave': 'C:\\x\\Brave.lnk'})
 

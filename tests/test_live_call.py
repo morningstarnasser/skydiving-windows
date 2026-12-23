@@ -206,9 +206,7 @@ def test_session_knows_the_programs_on_this_pc_so_spoken_names_are_matched(call)
     _iris, _app, server, _player = call
     session = server.of('session.update')[0]['session']
     assert 'Programme auf diesem PC: Brave, Claude, Orca, Visual Studio Code.' in session['instructions']
-    assert 'Claude' in session['audio']['input']['transcription']['prompt']
-    many = [f'Programm Nummer {n} mit langem Namen' for n in range(400)]
-    assert len(realtime.LiveCall._hint(many)) <= 1024, 'a longer hint makes the API refuse the whole session'
+    assert 'prompt' not in session['audio']['input']['transcription'], 'the transcriber repeated its hint as words of the user'
     assert '@close' in next(t for t in session['tools'] if t['name'] == 'act')['description']
     screen = next(t for t in session['tools'] if t['name'] == 'screen')
     assert 'Wort für Wort' in screen['parameters']['properties']['task']['description'], 'a shortened relay loses what the user asked for'
