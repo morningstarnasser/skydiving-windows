@@ -150,7 +150,7 @@ start_iris_pc.bat
 
 `python iris_pc.py --smoke` prints what the app finds on the PC (agents, monitors, microphones) without opening a window.
 
-**Updates (from 2.4.0).** Once a day the installed app asks GitHub whether there is a newer release. If there is, a note appears under the cloud and the menu of the notification-area icon offers "Update to x.y.z". Nothing is installed without that click. The app then downloads the setup, compares its SHA-256 with the one the release states, and only starts it if they match; the setup replaces the program and starts it again, and your settings and memory stay. "Check for updates" in the same menu asks at once. The daily check can be switched off under Settings → General. A copy run from source is updated with `git pull`; there the menu entry opens the release page instead.
+**Updates (from 2.4.0).** Once a day the installed app asks GitHub whether there is a newer release. If there is, a note appears under the cloud once, and for as long as the update waits a small badge with a down arrow sits on the cloud (from 2.4.1). A click on the badge, or "Update to x.y.z" in the menu of the notification-area icon, installs it. Nothing is installed without that click. The app then downloads the setup, compares its SHA-256 with the one the release states, and only starts it if they match; the setup replaces the program and starts it again, and your settings and memory stay. "Check for updates" in the same menu asks at once. The daily check can be switched off under Settings → General. A copy run from source is updated with `git pull`; there the menu entry opens the release page instead.
 
 ## Set up a model
 
@@ -248,7 +248,7 @@ Read this before you use it on a PC with sensitive data.
 ## Tests
 
 ```
-python -m pytest                 # 148 tests, about a minute
+python -m pytest                 # 149 tests, about a minute
 python -m pytest -m live         # real agents; needs their sign-ins and network
 python tests/render_shots.py     # every view as PNG into data/shots
 python tools/make_media.py       # regenerate docs/card.png and docs/demo.gif

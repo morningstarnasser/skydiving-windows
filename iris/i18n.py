@@ -29,8 +29,8 @@ EN = {
     'Sitzungsprotokoll …': 'Session log …', 'Einführung …': 'Introduction …', 'Beenden': 'Quit',
     'Update installieren': 'Install update', 'Nach Updates suchen': 'Check for updates', 'Update auf ': 'Update to ',
     ' installieren': '', 'Version ': 'Version ', 'Lade Version ': 'Downloading version ',
-    ' ist da. Rechtsklick auf das Symbol im Infobereich, dann „Update installieren“.':
-        ' is available. Right-click the icon in the notification area, then “Install update”.',
+    ' ist da. Klick auf das Abzeichen an der Wolke installiert sie.':
+        ' is available. Click the badge on the cloud to install it.',
     'Du hast die neueste Version (': 'You have the latest version (',
     'Die Suche nach Updates ist fehlgeschlagen. Prüfe die Internetverbindung.': 'Checking for updates failed. Check the internet connection.',
     'Erst wenn die laufende Aufgabe fertig ist.': 'Only once the running task has finished.',

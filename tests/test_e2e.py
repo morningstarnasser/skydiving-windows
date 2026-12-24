@@ -1084,7 +1084,8 @@ def test_update_is_announced_once_and_offered(iris, monkeypatch):
     app = iris.start()
     app.check_updates()
     wait_until(lambda: app.update_info, what='the newer release to be noticed')
-    assert '99.0.0' in app.panel.notice and 'Update installieren' in app.panel.notice
+    assert '99.0.0' in app.panel.notice and 'Abzeichen' in app.panel.notice
+    assert app.panel.update_version == '99.0.0' and not app.panel.badge_rect().isEmpty()      # stays on the cloud
     assert iris.saved()['update_seen'] == '99.0.0'
     app.panel.show_notice('')
     app.update_info = None
@@ -1153,3 +1154,27 @@ def test_update_installs_only_a_verified_download_and_then_quits(iris, monkeypat
     app.install_update()
     wait_until(lambda: quits, what='the hand-over to the setup')
     assert started == [str(setup)] and quits == [1]
+
+
+def test_update_badge_on_the_cloud_is_shown_while_an_update_waits_and_starts_it(iris, monkeypatch):
+    from iris import app as app_module
+    monkeypatch.setattr(app_module.QDesktopServices, 'openUrl', lambda url: None)     # run from source, a click opens the page
+    app = iris.start()
+    clicked, opened = [], []
+    app.panel.update_clicked.connect(lambda: clicked.append(1))
+    app.panel.cloud_clicked.disconnect()
+    app.panel.cloud_clicked.connect(lambda: opened.append(1))
+    assert app.panel.badge_rect().isEmpty()                              # nothing waiting: no badge
+    app.update_info = dict(NEW)
+    app._sync_update_actions()
+    badge = app.panel.badge_rect()
+    assert not badge.isEmpty() and app.panel.mask().contains(badge.center().toPoint())     # inside the clickable shape
+    QTest.mouseClick(app.panel, Qt.MouseButton.LeftButton, pos=badge.center().toPoint())
+    pump(40)
+    assert clicked == [1] and opened == []                               # the badge, not the cloud under it
+    QTest.mouseClick(app.panel, Qt.MouseButton.LeftButton, pos=app.panel.cloud_rect().center().toPoint())
+    pump(40)
+    assert opened == [1] and clicked == [1]
+    app.update_info = None
+    app._sync_update_actions()
+    assert app.panel.badge_rect().isEmpty()

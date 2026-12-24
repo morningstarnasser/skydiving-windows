@@ -82,6 +82,7 @@ class IrisApp(QObject):
         self.panel.escaped.connect(self._escape)
         self.panel.moved.connect(self._remember_position)
         self.panel.cloud_clicked.connect(self.toggle_composer)
+        self.panel.update_clicked.connect(self.install_update)
         e = self.engine
         e.state_changed.connect(self._engine_state)
         e.status.connect(self.panel.set_status)
@@ -431,7 +432,8 @@ class IrisApp(QObject):
             self._update_timer.stop()
 
     def _sync_update_actions(self):
-        """The install entry appears once a newer version is known and carries its number."""
+        """The badge on the cloud and the install entry appear once a newer version is known and carry its number."""
+        self.panel.set_update(self.update_info['version'] if self.update_info else '')
         if not self._update_actions:
             return
         install, check = self._update_actions
@@ -453,7 +455,7 @@ class IrisApp(QObject):
             if manual or self.cfg.get('update_seen') != info['version']:      # tell once per version, not every day
                 self.cfg['update_seen'] = info['version']
                 config.save(self.cfg)
-                self.panel.show_notice(t('Version ') + info['version'] + t(' ist da. Rechtsklick auf das Symbol im Infobereich, dann „Update installieren“.'), 20)
+                self.panel.show_notice(t('Version ') + info['version'] + t(' ist da. Klick auf das Abzeichen an der Wolke installiert sie.'), 20)
         elif manual:
             self.panel.show_notice(t('Du hast die neueste Version (') + updates.__version__ + ').' if info
                                    else 'Die Suche nach Updates ist fehlgeschlagen. Prüfe die Internetverbindung.', 8)

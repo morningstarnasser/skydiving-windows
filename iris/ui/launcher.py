@@ -62,6 +62,7 @@ class LauncherPanel(QWidget):
     escaped = Signal()
     moved = Signal(int, int)
     cloud_clicked = Signal()
+    update_clicked = Signal()
 
     def __init__(self, history=lambda: [], keep_focus=True, show_cloud=True):
         super().__init__(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint
@@ -73,6 +74,7 @@ class LauncherPanel(QWidget):
         self.setMouseTracking(True)
         self._history, self.keep_focus, self.show_cloud = history, keep_focus, show_cloud
         self.mode, self.status, self.notice, self.queued = 'idle', '', '', 0
+        self.update_version = ''                         # a newer release that is waiting; shown as a badge on the cloud
         self.level = self._shown_level = 0.0
         self._t, self._phase, self._hover, self._hist_i, self._wide = 0.0, 0.0, None, -1, 0.0
         self._press = self._drag_from = None
@@ -123,6 +125,18 @@ class LauncherPanel(QWidget):
     def cloud_rect(self):
         size = 70 if self.mode != 'idle' else 62
         return QRectF(CX - size / 2, CLOUD_Y - size * 0.40, size, size * 0.76)
+
+    def badge_rect(self):
+        """The round badge at the cloud's upper right that says an update is waiting."""
+        if not self.update_version or self.is_open or not (self.show_cloud or self.mode != 'idle'):
+            return QRectF()
+        cloud = self.cloud_rect()
+        return QRectF(cloud.right() - 12, cloud.top() - 6, 20, 20)
+
+    def set_update(self, version):
+        self.update_version = version or ''
+        self._layout()
+        self.setVisible(self.show_cloud or self.is_open or self.mode != 'idle' or bool(self.notice))
 
     def pill_text(self):
         text = t(self.status or MODE_TEXT.get(self.mode, ''))       # known texts are translated, the agent's own pass through
@@ -360,6 +374,8 @@ class LauncherPanel(QWidget):
             return 'mic'
         if self.notice_rect().contains(point):
             return 'notice'
+        if self.badge_rect().adjusted(-3, -3, 3, 3).contains(point):
+            return 'update'
         if not self.is_open and self.cloud_rect().adjusted(-6, -8, 6, 6).contains(point):
             return 'cloud'
         return None
@@ -383,7 +399,8 @@ class LauncherPanel(QWidget):
             self.setCursor(Qt.CursorShape.PointingHandCursor if hover else Qt.CursorShape.ArrowCursor)
             tip = {'stop': 'Stopp (Strg+Umschalt+.)', 'mic': 'Sprechen (Strg+D)', 'cloud': 'Iris öffnen',
                    'notice': 'Antwort schließen'}.get(hover)
-            QToolTip.showText(e.globalPosition().toPoint(), t(tip), self) if tip else QToolTip.hideText()
+            tip = t(tip) if tip else (t('Update auf ') + self.update_version + t(' installieren') if hover == 'update' else '')
+            QToolTip.showText(e.globalPosition().toPoint(), tip, self) if tip else QToolTip.hideText()
             self.update()
 
     def mouseReleaseEvent(self, e):
@@ -400,6 +417,8 @@ class LauncherPanel(QWidget):
             self.mic_toggled.emit()
         elif target == 'notice':
             self.show_notice('')
+        elif target == 'update':
+            self.update_clicked.emit()
         elif target == 'cloud':
             self.cloud_clicked.emit()
 
@@ -495,4 +514,16 @@ class LauncherPanel(QWidget):
             level = self._shown_level if self.mode == 'listening' else (0.06 if self.mode == 'working' else 0.0)
             art.paint_cloud(p, CX, CLOUD_Y, size * (1 - 0.35 * t), level, self._phase, opacity=1 - t, mode=self.mode,
                             arrow=not self.arrow_out, arrow_scale=self._arrow_scale)
+        badge = self.badge_rect()
+        if not badge.isEmpty():                              # a filled dot with a down arrow: something to fetch
+            p.setOpacity(1 - t)
+            p.setPen(QPen(QColor(255, 255, 255, 230), 1.6))
+            p.setBrush(QColor('#FFB020') if self._hover != 'update' else QColor('#FFC65C'))
+            p.drawEllipse(badge)
+            c = badge.center()
+            p.setPen(QPen(QColor('#3A2400'), 2.0, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin))
+            p.drawLine(QPointF(c.x(), c.y() - 4.5), QPointF(c.x(), c.y() + 3.5))
+            p.drawLine(QPointF(c.x() - 3.5, c.y() + 0.5), QPointF(c.x(), c.y() + 4))
+            p.drawLine(QPointF(c.x() + 3.5, c.y() + 0.5), QPointF(c.x(), c.y() + 4))
+            p.setOpacity(1.0)
         p.end()
