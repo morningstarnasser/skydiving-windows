@@ -8,7 +8,7 @@ DEFAULTS = {
     'custom_instructions': '',
     # Shortcuts and window
     'ui_language': 'en', 'theme': 'blue', 'hotkey': 'ctrl+alt+i', 'stop_hotkey': 'ctrl+shift+.', 'keep_focus': True,
-    'show_cloud': True, 'autostart': False, 'panel_pos': None,
+    'show_cloud': True, 'autostart': False, 'panel_pos': None, 'check_updates': True, 'update_seen': '',
     # Voice
     'voice_mode': 'live', 'live_model': 'gpt-realtime-2.1', 'live_voice': 'marin', 'live_pause_ms': 600, 'live_turns': 'semantic', 'live_eagerness': 'high',
     'live_echo_gate': 0.05, 'live_speech': False, 'listen_on_open': True,

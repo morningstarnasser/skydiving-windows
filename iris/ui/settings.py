@@ -190,6 +190,8 @@ class SettingsWindow(QWidget):
                  self._check('keep_focus', t('Eingabe offen lassen, bis ich sie schließe')),
                  hint(t('Ausgeschaltet schließt sich die Eingabe, sobald du in ein anderes Fenster klickst.')),
                  self._check('autostart', t('Iris beim Anmelden starten')),
+                 self._check('check_updates', t('Einmal am Tag nach einer neuen Version suchen')),
+                 hint(t('Fragt GitHub nach dem neuesten Release und sendet nichts über diesen PC. Installiert wird erst auf deinen Klick.')),
                  field(t('Sprache der Oberfläche'), self._combo('ui_language', i18n.LANGUAGES)),
                  field(t('Farbschema'), self._combo('theme', [('blue', t('Blau')), ('pink', t('Pink'))]), t('Gilt für neu geöffnete Fenster.'))),
             card(t('Eigene Anweisungen'), self.instructions,

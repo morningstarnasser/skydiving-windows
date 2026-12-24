@@ -57,6 +57,13 @@ def known_programs():
                                                        'Visual Studio Code': 'shell:AppsFolder\\VSCode', 'Brave': 'C:\\x\\Brave.lnk'})
 
 
+@pytest.fixture(autouse=True)
+def no_update_check(monkeypatch):
+    """No test asks GitHub for releases unless it switches the feature on itself."""
+    from iris import updates
+    monkeypatch.setattr(updates, 'REPO', '')
+
+
 @pytest.fixture(scope='session')
 def qt():
     app = QApplication.instance() or QApplication([])

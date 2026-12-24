@@ -1071,3 +1071,85 @@ def test_real_pointer_and_keyboard_reach_another_window(iris, qt):
     finally:
         control.RealInput().move(*parked)
         target.close()
+
+
+# ---- updates ----------------------------------------------------------------
+NEW = {'version': '99.0.0', 'page': 'https://example/release', 'url': 'u', 'size': 3, 'sha256': 'a' * 64}
+
+
+def test_update_is_announced_once_and_offered(iris, monkeypatch):
+    from iris import updates
+    monkeypatch.setattr(updates, 'REPO', 'someone/project')
+    monkeypatch.setattr(updates, 'latest', lambda: dict(NEW))
+    app = iris.start()
+    app.check_updates()
+    wait_until(lambda: app.update_info, what='the newer release to be noticed')
+    assert '99.0.0' in app.panel.notice and 'Update installieren' in app.panel.notice
+    assert iris.saved()['update_seen'] == '99.0.0'
+    app.panel.show_notice('')
+    app.update_info = None
+    app.check_updates()                                    # the daily check the next day: known, so no second notice
+    wait_until(lambda: app.update_info, what='the second check')
+    assert app.panel.notice == ''
+    app.check_updates(manual=True)                         # asked for: answered again
+    wait_until(lambda: '99.0.0' in app.panel.notice, what='the answer to a manual check')
+
+
+def test_update_check_reports_nothing_new_and_failures_only_when_asked(iris, monkeypatch):
+    from iris import updates
+    monkeypatch.setattr(updates, 'REPO', 'someone/project')
+    monkeypatch.setattr(updates, 'latest', lambda: dict(NEW, version=updates.__version__))
+    app = iris.start()
+    app.check_updates()
+    pump(300)
+    assert app.panel.notice == '' and app.update_info is None
+    app.check_updates(manual=True)
+    wait_until(lambda: 'neueste Version' in app.panel.notice and updates.__version__ in app.panel.notice, what='"latest version"')
+    monkeypatch.setattr(updates, 'latest', lambda: None)
+    app.check_updates(manual=True)
+    wait_until(lambda: 'fehlgeschlagen' in app.panel.notice, what='the failure to be reported')
+
+
+def test_update_check_can_be_switched_off(iris, monkeypatch):
+    from iris import updates
+    asked = []
+    monkeypatch.setattr(updates, 'REPO', 'someone/project')
+    monkeypatch.setattr(updates, 'latest', lambda: asked.append(1) or dict(NEW))
+    app = iris.start(check_updates=False)
+    assert not app._update_timer.isActive()
+    app.check_updates()
+    pump(300)
+    assert asked == [] and app.update_info is None
+    app.check_updates(manual=True)                         # asking by hand still works
+    wait_until(lambda: app.update_info, what='the manual check')
+    app.apply_settings(dict(app.cfg, check_updates=True))
+    assert app._update_timer.isActive()
+
+
+def test_update_installs_only_a_verified_download_and_then_quits(iris, monkeypatch, tmp_path):
+    from iris import app as app_module, updates
+    started, quits, opened = [], [], []
+    monkeypatch.setattr(updates, 'REPO', 'someone/project')
+    monkeypatch.setattr(updates, 'install', started.append)
+    monkeypatch.setattr(app_module.QDesktopServices, 'openUrl', lambda url: opened.append(url.toString()))
+    app = iris.start()
+    monkeypatch.setattr(app, 'quit', lambda: quits.append(1))
+    app.install_update()                                   # nothing known: nothing happens
+    app.update_info = dict(NEW)
+    app.install_update()                                   # run from source: there is no program to replace
+    assert opened == ['https://example/release'] and started == []
+
+    monkeypatch.setattr(updates, 'can_install', lambda: True)
+
+    def refused(info, folder):
+        raise ValueError('Die Prüfsumme der heruntergeladenen Datei stimmt nicht.')
+    monkeypatch.setattr(updates, 'download', refused)
+    app.install_update()
+    wait_until(lambda: 'Update nicht installiert' in app.panel.notice, what='the refusal')
+    assert 'Prüfsumme' in app.panel.notice and started == [] and quits == []
+
+    setup = tmp_path / 'setup.exe'
+    monkeypatch.setattr(updates, 'download', lambda info, folder: setup)
+    app.install_update()
+    wait_until(lambda: quits, what='the hand-over to the setup')
+    assert started == [str(setup)] and quits == [1]

@@ -546,3 +546,99 @@ def test_the_screen_in_words_looks_past_a_window_of_iris_itself(qt, monkeypatch)
         assert front and pid.value != os.getpid()
     finally:
         own.close()
+
+
+# ---- updates ----------------------------------------------------------------
+def _release(version='9.0.0', digest=None, body='', name=None):
+    from iris import updates
+    asset = {'name': name or updates.ASSET, 'url': 'https://api.example/asset/1', 'size': 5}
+    if digest:
+        asset['digest'] = 'sha256:' + digest
+    return {'tag_name': 'v' + version, 'html_url': 'https://example/release', 'body': body, 'assets': [asset]}
+
+
+def test_update_versions_compare_by_number_not_by_text():
+    from iris import updates
+    assert updates.number('v2.10.1') == (2, 10, 1)
+    assert updates.newer({'version': '2.10.0'}, '2.9.9') and not updates.newer({'version': '2.9.9'}, '2.10.0')
+    assert not updates.newer({'version': '2.4.0'}, '2.4.0') and not updates.newer(None, '1.0')
+
+
+def test_update_reads_the_release_and_its_checksum(monkeypatch):
+    import hashlib
+    from iris import updates
+    monkeypatch.setattr(updates, 'REPO', 'someone/project')
+    sha = hashlib.sha256(b'setup').hexdigest()
+    asked = []
+    info = updates.latest(lambda url: asked.append(url) or _release(digest=sha))
+    assert asked == ['https://api.github.com/repos/someone/project/releases/latest']
+    assert info == {'version': '9.0.0', 'page': 'https://example/release', 'url': 'https://api.example/asset/1', 'size': 5, 'sha256': sha}
+    # no digest from GitHub: the one checksum in the release text counts, in any letter case
+    assert updates.latest(lambda url: _release(body=f'SHA-256 of the setup:\n`{sha.upper()}`'))['sha256'] == sha
+    # two different checksums in the text: none is trusted
+    assert updates.latest(lambda url: _release(body=f'{sha} and {"0" * 64}'))['sha256'] == ''
+
+
+def test_update_check_gives_up_quietly(monkeypatch):
+    from iris import updates
+    assert updates.latest(lambda url: _release()) is None                     # switched off: REPO is empty in tests
+    monkeypatch.setattr(updates, 'REPO', 'someone/project')
+
+    def offline(url):
+        raise OSError('no network')
+    assert updates.latest(offline) is None
+    assert updates.latest(lambda url: _release(name='other-file.zip')) is None    # release without the setup file
+    assert updates.latest(lambda url: {'message': 'Not Found'}) is None
+    assert updates.latest(lambda url: dict(_release(), tag_name='nightly')) is None
+
+
+def test_update_download_is_kept_only_if_the_checksum_matches(tmp_path):
+    import hashlib, io
+    from iris import updates
+    data = b'setup file'
+    info = {'version': '9.0.0', 'url': 'u', 'size': len(data), 'sha256': hashlib.sha256(data).hexdigest()}
+    (tmp_path / 'left-over.exe').write_bytes(b'old')
+    path = updates.download(info, tmp_path, opener=lambda url: io.BytesIO(data))
+    assert path.read_bytes() == data and path.name.endswith('-9.0.0.exe')
+    assert [f.name for f in tmp_path.iterdir()] == [path.name]                  # the earlier download is gone
+    for bad in (dict(info, sha256='0' * 64), dict(info, size=3), dict(info, sha256='')):
+        with pytest.raises(ValueError):
+            updates.download(bad, tmp_path, opener=lambda url: io.BytesIO(data))
+        assert list(tmp_path.iterdir()) == []                                   # nothing that could be started by mistake
+
+
+def test_update_over_http_keeps_the_token_away_from_the_storage_host(tmp_path, monkeypatch):
+    """Against a local server: release, redirect to the file, checksum. The token goes to the API only."""
+    import hashlib, http.server, threading
+    from iris import updates
+    data = b'x' * 3000
+    seen = {}
+
+    class Server(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            seen[self.path] = (self.headers.get('Authorization'), self.headers.get('User-Agent'))
+            if self.path == '/blob':
+                self.send_response(200)
+                self.send_header('Content-Length', str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+            else:
+                self.send_response(302)
+                self.send_header('Location', '/blob')
+                self.end_headers()
+
+    server = http.server.HTTPServer(('127.0.0.1', 0), Server)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        monkeypatch.setattr(updates, '_token', lambda: 'geheim')
+        info = {'version': '9.0.0', 'url': f'http://127.0.0.1:{server.server_port}/asset', 'size': len(data),
+                'sha256': hashlib.sha256(data).hexdigest()}
+        assert updates.download(info, tmp_path).read_bytes() == data
+    finally:
+        server.shutdown()
+        server.server_close()
+    assert seen['/asset'][0] == 'Bearer geheim' and seen['/blob'][0] is None
+    assert all('python' not in agent.lower() and updates.__version__ not in agent for _, agent in seen.values())

@@ -150,6 +150,8 @@ start_iris_pc.bat
 
 `python iris_pc.py --smoke` prints what the app finds on the PC (agents, monitors, microphones) without opening a window.
 
+**Updates (from 2.4.0).** Once a day the installed app asks GitHub whether there is a newer release. If there is, a note appears under the cloud and the menu of the notification-area icon offers "Update to x.y.z". Nothing is installed without that click. The app then downloads the setup, compares its SHA-256 with the one the release states, and only starts it if they match; the setup replaces the program and starts it again, and your settings and memory stay. "Check for updates" in the same menu asks at once. The daily check can be switched off under Settings → General. A copy run from source is updated with `git pull`; there the menu entry opens the release page instead.
+
 ## Set up a model
 
 The app needs at least one model that can read images.
@@ -189,7 +191,7 @@ If the chosen agent fails outright, the app moves on to the next signed-in one (
 | Hold and release a task | "Wait" / "continue". |
 | Earlier requests | Arrow up in the composer. |
 | Remove drawings | Ask for it ("get rid of that") or use the notification-area menu. They stay until then. |
-| Settings, session log, quit | Right-click the notification-area icon. |
+| Settings, session log, updates, quit | Right-click the notification-area icon. |
 
 Things to try:
 
@@ -204,7 +206,7 @@ Things to try:
 
 | Section | What you can set |
 |---|---|
-| **General** | Shortcuts for open and stop, whether the cloud is always shown, start at sign-in, interface language (English, German), colour scheme (blue, pink), custom instructions sent with every request. |
+| **General** | Shortcuts for open and stop, whether the cloud is always shown, start at sign-in, daily update check, interface language (English, German), colour scheme (blue, pink), custom instructions sent with every request. |
 | **Agents** | Agent, model per agent, reasoning effort on the direct route, own command, automatic fallback, step limit and time limit per step. |
 | **Voice** | Session or single request, listen on open, spoken replies, voice, how the end of a sentence is detected, speech language, microphone, cue tones. |
 | **Control** | Whether the assistant may click and type at all, own pointer or system pointer, pointer size, action speed, wait time after you take over, review pause, which screens it sees, picture size, whether it sees its own windows. |
@@ -230,7 +232,8 @@ Read this before you use it on a PC with sensitive data.
 - **Nothing is recorded unless you switch recordings on.** The session log (requests, commands, replies) is kept in the local database and can be cleared.
 - **Program names.** In a voice session the names of the programs in your Start menu are sent to the speech model so that spoken names can be matched. Set `"live_app_names": false` in `config.json` to switch that off.
 - **Files.** It can create folders and files below your user folder. `AppData`, the Start menu and the folders `.ssh`, `.codex`, `.claude` and `.config` are refused, as is everything outside your user folder.
-- **No telemetry.** The app contacts only the model endpoints you configure, and Google's web speech recogniser if you use single-request dictation.
+- **No telemetry.** The app contacts only the model endpoints you configure, Google's web speech recogniser if you use single-request dictation, and GitHub for the update check. That check reads the public list of releases and sends no identifier, no version number and nothing about your PC; GitHub sees your IP address, as with any download. It can be switched off.
+- **Updates are not code-signed.** The app verifies the SHA-256 of a downloaded setup against the release before starting it. That proves an intact download from this repository, not who built it. An update is only ever started by your click.
 
 ## Limits
 
@@ -245,7 +248,7 @@ Read this before you use it on a PC with sensitive data.
 ## Tests
 
 ```
-python -m pytest                 # 139 tests, about a minute
+python -m pytest                 # 148 tests, about a minute
 python -m pytest -m live         # real agents; needs their sign-ins and network
 python tests/render_shots.py     # every view as PNG into data/shots
 python tools/make_media.py       # regenerate docs/card.png and docs/demo.gif
@@ -270,6 +273,7 @@ iris/sight.py         the screen in words, for models that get no picture
 iris/voice.py         single-request recording, transcription, cue tones, speech
 iris/brain.py         long-term memory on mem0
 iris/vault.py         look-ups and new notes in a notes folder
+iris/updates.py       looking for a newer release, checking and starting its setup
 iris/store.py         tasks, session log and notes in SQLite
 iris/i18n.py          interface language (English default, German)
 iris/ui/              panel, overlay, settings, introduction, log window, artwork, colours

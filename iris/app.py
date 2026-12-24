@@ -1,9 +1,9 @@
 """Wires the panel, overlay, engine, voice, shortcuts and tray into one application."""
 import pathlib, sys, threading, time, winreg
-from PySide6.QtCore import QObject, QTimer, Signal
-from PySide6.QtGui import QAction
+from PySide6.QtCore import QObject, QTimer, QUrl, Signal
+from PySide6.QtGui import QAction, QDesktopServices
 from PySide6.QtWidgets import QMenu, QSystemTrayIcon
-from . import agents, APP_ID, capture, config, control, i18n, realtime, voice
+from . import agents, APP_ID, capture, config, control, i18n, realtime, updates, voice
 from .i18n import t
 from .brain import Brain
 from .engine import Engine
@@ -40,6 +40,8 @@ def set_autostart(on):
 class IrisApp(QObject):
     _transcribed = Signal(str)
     _acted = Signal(str, str)                # call id, result of an immediate action in a live call
+    _update_checked = Signal(object, bool)   # latest release or None, whether the user asked for the check
+    _update_fetched = Signal(str, str)       # path of the verified setup file, or '' and why it failed
 
     def __init__(self, qt_app, input_backend=None, transcriber=None, tray=True, onboarding=True, call_factory=None):
         super().__init__()
@@ -64,6 +66,7 @@ class IrisApp(QObject):
         self.call, self._call_factory, self._screen_calls = None, call_factory or self._new_call, {}
         self._spoken = []                                # what the user said lately: (time, words)
         self.messages = []                               # shortcut problems, shown in the tray
+        self.update_info, self._update_busy, self._update_actions = None, False, ()
 
         self.panel = LauncherPanel(self.store.history, self.cfg['keep_focus'], self.cfg['show_cloud'])
         self.panel.place(self.cfg.get('panel_pos'))
@@ -98,6 +101,8 @@ class IrisApp(QObject):
         self.recorder.finished.connect(self._recorded)
         self.recorder.failed.connect(self.panel.show_notice)
         self._transcribed.connect(self._heard)
+        self._update_checked.connect(self._update_result)
+        self._update_fetched.connect(self._update_ready)
         self._acted.connect(lambda call_id, result: self.call and self.call.tool_result(
             call_id, result, respond=any(not line.endswith('-> ok') for line in result.splitlines())))
 
@@ -115,6 +120,9 @@ class IrisApp(QObject):
         self._apply_capture_visibility()
         if onboarding and not self.cfg.get('onboarded'):
             self.open_onboarding()
+        self._update_timer = QTimer(self, interval=24 * 3600 * 1000)
+        self._update_timer.timeout.connect(self.check_updates)
+        self._schedule_update_checks(first=True)
 
     # ---- setup --------------------------------------------------------------
     def _bind_hotkeys(self):
@@ -136,10 +144,12 @@ class IrisApp(QObject):
     def _build_tray(self):
         self.tray = QSystemTrayIcon(art.app_icon(), self)
         self.tray.setToolTip('Iris')
-        menu = QMenu()
+        menu, found = QMenu(), []
         for label, slot in (('Iris öffnen', self.toggle_composer), ('Sprechen', self.toggle_voice),
                             ('Stopp', self.stop), ('Zeichnungen entfernen', self.overlay.erase), (None, None), ('Einstellungen …', self.open_settings),
                             ('Sitzungsprotokoll …', self.open_log), ('Einführung …', self.open_onboarding),
+                            (None, None), ('Update installieren', self.install_update),
+                            ('Nach Updates suchen', lambda: self.check_updates(manual=True)),
                             (None, None), ('Beenden', self.quit)):
             if label is None:
                 menu.addSeparator()
@@ -147,7 +157,10 @@ class IrisApp(QObject):
             action = QAction(t(label), menu)
             action.triggered.connect(slot)
             menu.addAction(action)
-        self._tray_menu = menu
+            if 'Update' in label:
+                found.append(action)
+        self._tray_menu, self._update_actions = menu, tuple(found)
+        self._sync_update_actions()
         self.tray.setContextMenu(menu)
         self.tray.activated.connect(lambda why: self.toggle_composer()
                                     if why == QSystemTrayIcon.ActivationReason.Trigger else None)
@@ -407,6 +420,73 @@ class IrisApp(QObject):
         else:
             self.panel.show_notice('Ich habe dich nicht verstanden.', 5)
 
+    # ---- updates ------------------------------------------------------------
+    def _schedule_update_checks(self, first=False):
+        """Once a day while the setting is on, the first time shortly after the start."""
+        if self.cfg.get('check_updates', True) and updates.REPO:
+            if not self._update_timer.isActive():
+                self._update_timer.start()
+                QTimer.singleShot(20000 if first else 2000, self.check_updates)
+        else:
+            self._update_timer.stop()
+
+    def _sync_update_actions(self):
+        """The install entry appears once a newer version is known and carries its number."""
+        if not self._update_actions:
+            return
+        install, check = self._update_actions
+        install.setVisible(bool(self.update_info))
+        if self.update_info:
+            install.setText(t('Update auf ') + self.update_info['version'] + t(' installieren'))
+        check.setVisible(bool(updates.REPO))
+
+    def check_updates(self, manual=False):
+        """Ask for the latest release in the background. manual: the user asked, so every outcome is reported."""
+        if not updates.REPO or (not manual and not self.cfg.get('check_updates', True)):
+            return
+        threading.Thread(target=lambda: self._update_checked.emit(updates.latest(), manual), daemon=True).start()
+
+    def _update_result(self, info, manual):
+        if updates.newer(info):
+            self.update_info = info
+            self._sync_update_actions()
+            if manual or self.cfg.get('update_seen') != info['version']:      # tell once per version, not every day
+                self.cfg['update_seen'] = info['version']
+                config.save(self.cfg)
+                self.panel.show_notice(t('Version ') + info['version'] + t(' ist da. Rechtsklick auf das Symbol im Infobereich, dann „Update installieren“.'), 20)
+        elif manual:
+            self.panel.show_notice(t('Du hast die neueste Version (') + updates.__version__ + ').' if info
+                                   else 'Die Suche nach Updates ist fehlgeschlagen. Prüfe die Internetverbindung.', 8)
+
+    def install_update(self):
+        """Download the setup, check it and hand over to it. From source there is nothing to replace: show the page."""
+        info = self.update_info
+        if not info or self._update_busy:
+            return
+        if not updates.can_install():
+            QDesktopServices.openUrl(QUrl(info['page']))
+            return
+        if self.engine.busy:
+            self.panel.show_notice('Erst wenn die laufende Aufgabe fertig ist.', 6)
+            return
+        self._update_busy = True
+        self.panel.show_notice(t('Lade Version ') + info['version'] + ' …', 0)
+
+        def work():
+            try:
+                self._update_fetched.emit(str(updates.download(info, config.data_dir() / 'update')), '')
+            except (OSError, ValueError) as error:
+                self._update_fetched.emit('', str(error))
+        threading.Thread(target=work, daemon=True).start()
+
+    def _update_ready(self, path, why):
+        self._update_busy = False
+        if not path:
+            self.panel.show_notice(t('Update nicht installiert: ') + t(why), 0)
+            return
+        updates.install(path)                        # the setup ends this program, replaces it and starts the new one
+        self.quit()
+
     # ---- windows ------------------------------------------------------------
     def open_settings(self):
         self.settings = SettingsWindow(self.cfg, self.store, self.brain)
@@ -453,6 +533,7 @@ class IrisApp(QObject):
         self.brain.warm()
         if autostart_changed:
             set_autostart(bool(self.cfg.get('autostart')))
+        self._schedule_update_checks()
         if self.settings and self.messages:
             self.settings.message.setStyleSheet('color: #FFB0B8;')
             self.settings.message.setText(' '.join(self.messages))
@@ -475,6 +556,7 @@ class IrisApp(QObject):
         self.end_call()
         self.stop()
         self._esc_timer.stop()
+        self._update_timer.stop()
         self.hotkeys.clear_all()
         self.qt.removeNativeEventFilter(self.hotkeys)
         if self.tray:
