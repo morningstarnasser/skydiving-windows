@@ -13,10 +13,18 @@
 A desktop assistant for Windows that you talk or type to. It looks at your screen, clicks and types for you with a pointer of its own, writes and draws on top of your desktop, and stays quiet unless it has something you need to know.
 
 <p align="center">
-  <img src="docs/demo.gif" alt="Animated demo: a request is typed into the composer, the pointer leaves the cloud, presses the keys of a calculator and returns; the answer appears as a note." width="720">
+  <img src="docs/demo-web.gif" alt="Screen recording: the request 'Search Wikipedia for the Matterhorn and tell me how high it is' is typed into the composer; the pointer clicks the search box, the article opens and scrolls, the answer appears under the cloud; a second request draws a red circle around the elevation on the page." width="860">
 </p>
 
-The animation above is rendered by `tools/make_media.py` from the application's own drawing code (panel, cloud, pointer, notes). The backdrop and the calculator are drawn for the demo; it is an illustration of the interface, not a screen recording.
+This is a screen recording of a real run, not an illustration: two typed requests, one after the other, in a browser window with a fresh profile. The first searches Wikipedia and answers under the cloud; the second ("Circle the elevation on the page.") draws on top of the page. [Full-size video (MP4)](docs/demo-web.mp4).
+
+<p align="center">
+  <img src="docs/demo-calculator.gif" alt="Screen recording: the calculator opens, the assistant's own pointer clicks 1, 2, 8, times, 7 and equals, and the calculator shows 896." width="720">
+</p>
+
+"Open the calculator and click its buttons to work out 128 times 7." The pointer that clicks is the assistant's own. [Full-size video (MP4)](docs/demo-calculator.mp4).
+
+How the recordings were made: version 2.3.2 run from source on Windows 11 on 24 December 2026, on the direct route through an OpenAI-compatible gateway. They play at real speed; the start and end are cut and the taskbar is cropped. Other windows and the desktop icons were hidden for the recording.
 
 > **Not affiliated with OpenAI.** This is an independent open-source project. Its behaviour is modelled on what OpenAI has shown publicly of its "Skydive" feature in ChatGPT; it contains no OpenAI code or assets and does not talk to the Skydive service. "Skydive" and "ChatGPT" are OpenAI's names.
 
@@ -66,6 +74,8 @@ The continuous voice session needs an `OPENAI_API_KEY`. Without one you can stil
   <img src="docs/demo_working.png" alt="The cloud with a status pill saying 'Working out 128 × 7' while the pointer presses calculator keys" width="32%">
   <img src="docs/demo_answer.png" alt="The answer '128 × 7 = 896' shown as a note under the cloud" width="32%">
 </p>
+
+These three stills are rendered by `tools/make_media.py` from the application's own drawing code (panel, cloud, pointer, notes), on a drawn backdrop. They illustrate the interface; the recordings at the top show real runs.
 
 ## How it behaves
 
