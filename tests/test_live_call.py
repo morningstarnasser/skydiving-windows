@@ -411,6 +411,8 @@ def test_question_stays_until_the_user_reacts_and_information_leaves_when_iris_m
     iris.plan('@key enter\n@done')
     server.call_tool('screen', {'task': 'Drücke Enter'})
     wait_until(lambda: app.panel.notice == '', 5, 'information to leave when the next action starts')
+    wait_until(lambda: server.of('conversation.item.create') and not app.engine.busy, 10, 'screen tool finished')
+    assert ('key', 'enter', 1) in iris.input.calls
 
 
 def test_speaking_while_iris_works_corrects_the_running_task_instead_of_queueing(call):
@@ -460,3 +462,19 @@ def test_users_own_words_reach_the_working_loop_and_outrank_what_the_speech_mode
     session = server.of('session.update')[0]['session']
     described = next(tool['description'] for tool in session['tools'] if tool['name'] == 'screen')
     assert 'unverändert' in described and 'kein „neuer Tab“' in described
+
+
+@pytest.mark.parametrize('via_tray', [False, True])
+def test_close_button_and_tray_end_session(call, via_tray):
+    _iris, app, _server, _player = call
+    session = app.call
+    app.panel.open_composer()
+    wait_until(app.panel.close_button.isVisible)
+    if via_tray:
+        menu = app.create_tray_menu()
+        (stop,) = [action for action in menu.actions() if action.isVisible()]
+        stop.trigger()
+    else:
+        app.panel.close_button.click()
+    assert not session.active and app.call is None
+    assert not app.panel.isVisible() and not app.panel.is_open and app.panel.close_button.isHidden()

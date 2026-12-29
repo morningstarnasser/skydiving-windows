@@ -1,15 +1,16 @@
-"""The floating panel: pink cloud, glass composer, working pill and reply card."""
+"""The floating panel: cloud, glass composer, working pill and reply card."""
 from PySide6.QtCore import (QEasingCurve, QEvent, QPoint, QPointF, QRect, QRectF, Qt, QTimer,
                             QVariantAnimation, Signal)
 from PySide6.QtGui import (QColor, QFontMetrics, QGuiApplication, QLinearGradient, QPainter, QPainterPath,
-                           QPalette, QPen, QRadialGradient, QRegion, QTextOption)
-from PySide6.QtWidgets import QFrame, QTextEdit, QToolTip, QWidget
+                           QPalette, QPen, QRegion, QTextOption)
+from PySide6.QtWidgets import QAbstractButton, QFrame, QTextEdit, QToolTip, QWidget
 from ..i18n import t
 from . import art, theme
 
 W, H = 660, 380
 CX, CLOUD_Y = W / 2, 54
-COMPOSER_W, COMPACT_W, LINE_H, MAX_LINES = 560, 300, 28, 4
+COMPOSER_W, COMPOSER_H, LINE_H = 238, 36, 19
+CARD_W = 388
 MODE_TEXT = {'listening': 'Ich höre zu', 'thinking': 'Verstehe …', 'working': 'Arbeite …'}
 
 
@@ -25,19 +26,25 @@ class Editor(QTextEdit):
         self.setAcceptRichText(False)
         self.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self.setWordWrapMode(QTextOption.WrapMode.WrapAtWordBoundaryOrAnywhere)
-        self.setFont(theme.font(18))
+        # Keep a viewport width for the placeholder while long requests scroll horizontally.
+        self.setWordWrapMode(QTextOption.WrapMode.NoWrap)
+        self.setFont(theme.font(15, theme.QFont.Weight.Normal))
         self.document().setDocumentMargin(0)
         self.setPlaceholderText('Iris')
         self.setAccessibleName(t('Anfrage an Iris'))
+        self.setTabChangesFocus(True)
+        self.viewport().setAutoFillBackground(False)
+        self.setStyleSheet('background: transparent;')
+        self.apply_palette()
+
+    def apply_palette(self):
         pal = self.palette()
         pal.setColor(QPalette.ColorRole.Base, QColor(0, 0, 0, 0))
         pal.setColor(QPalette.ColorRole.Text, theme.TEXT)
-        pal.setColor(QPalette.ColorRole.PlaceholderText, QColor(236, 240, 255, 135))
+        pal.setColor(QPalette.ColorRole.PlaceholderText, QColor('#61223F') if theme.NAME == 'rose' else QColor(232, 244, 242, 185))
         pal.setColor(QPalette.ColorRole.Highlight, QColor(theme.PINK))
+        pal.setColor(QPalette.ColorRole.HighlightedText, QColor(theme.PALETTES[theme.NAME]['on_accent']))
         self.setPalette(pal)
-        self.viewport().setAutoFillBackground(False)
-        self.setStyleSheet('background: transparent;')
 
     def keyPressEvent(self, e):
         key, shift = e.key(), bool(e.modifiers() & Qt.KeyboardModifier.ShiftModifier)
@@ -55,13 +62,42 @@ class Editor(QTextEdit):
             super().keyPressEvent(e)
 
 
+class CloseButton(QAbstractButton):
+    def __init__(self, parent):
+        super().__init__(parent)
+        self.setFixedSize(24, 24)
+        self.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+        self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.translate()
+
+    def translate(self):
+        label = t('Iris stoppen und Eingabe ausblenden')
+        self.setAccessibleName(label)
+        self.setToolTip(label)
+
+    def paintEvent(self, event):
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        rim = QColor(theme.PINK_DEEP) if self.hasFocus() else QColor(255, 255, 255, 215)
+        p.setPen(QPen(rim, 1.5 if self.hasFocus() else 1))
+        p.setBrush(QColor(theme.PINK_SOFT) if self.isDown() else
+                   QColor('white') if self.underMouse() else QColor(*theme.CLOUD[0]))
+        p.drawEllipse(QPointF(12, 12), 9.5, 9.5)
+        p.setPen(QPen(QColor(theme.MAGENTA), 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap))
+        p.drawLine(QPointF(8.5, 8.5), QPointF(15.5, 15.5))
+        p.drawLine(QPointF(8.5, 15.5), QPointF(15.5, 8.5))
+        p.end()
+
+
 class LauncherPanel(QWidget):
     submitted = Signal(str)
     stop_requested = Signal()
+    close_requested = Signal()
     mic_toggled = Signal()
     escaped = Signal()
     moved = Signal(int, int)
     cloud_clicked = Signal()
+    composer_opened = Signal()
     update_clicked = Signal()
 
     def __init__(self, history=lambda: [], keep_focus=True, show_cloud=True):
@@ -76,11 +112,13 @@ class LauncherPanel(QWidget):
         self.mode, self.status, self.notice, self.queued = 'idle', '', '', 0
         self.update_version = ''                         # a newer release that is waiting; shown as a badge on the cloud
         self.level = self._shown_level = 0.0
-        self._t, self._phase, self._hover, self._hist_i, self._wide = 0.0, 0.0, None, -1, 0.0
+        self._t, self._phase, self._hover, self._hist_i = 0.0, 0.0, None, -1
         self._press = self._drag_from = None
         self.arrow_out, self._arrow_scale = False, 1.0
         self._dragged = False
+        self._anchor = None
         self.is_open = False
+        self._dismissed = False
         self.calm = theme.reduced_motion()
 
         self.editor = Editor(self)
@@ -89,15 +127,14 @@ class LauncherPanel(QWidget):
         self.editor.escaped.connect(self.escaped)
         self.editor.history_step.connect(self._step_history)
         self.editor.voice_toggle.connect(self.mic_toggled)
-        self.editor.textChanged.connect(self._layout)
+        self.close_button = CloseButton(self)
+        self.close_button.hide()
+        self.close_button.clicked.connect(self.close_requested)
 
         self._anim = QVariantAnimation(self)
         self._anim.valueChanged.connect(self._set_t)
         self._pop = QVariantAnimation(self)
         self._pop.valueChanged.connect(self._set_arrow_scale)
-        self._grow = QVariantAnimation(self)
-        self._grow.valueChanged.connect(self._set_wide)
-        self.editor.textChanged.connect(self._fit_width)
         self._tick = QTimer(self, interval=33)
         self._tick.timeout.connect(self._advance)
         self._notice_timer = QTimer(self, singleShot=True)
@@ -105,25 +142,18 @@ class LauncherPanel(QWidget):
         self._layout()
 
     # ---- geometry ---------------------------------------------------------
-    def _extra(self):
-        doc_h = self.editor.document().size().height()
-        return max(0.0, min(doc_h, MAX_LINES * LINE_H) - LINE_H)
-
     def composer_rect(self):
-        """Small while empty (talking needs no room), wide once the user types."""
-        width = COMPACT_W + (COMPOSER_W - COMPACT_W) * self._wide
-        height = 48 + 14 * self._wide + self._extra()
-        return QRectF(CX - width / 2, 24, width, height)
+        return QRectF(CX - COMPOSER_W / 2, CLOUD_Y - COMPOSER_H / 2, COMPOSER_W, COMPOSER_H)
 
     def capsule_rect(self):
-        full, seed = self.composer_rect(), QRectF(CX - 31, CLOUD_Y - 31, 62, 62)
+        full, seed = self.composer_rect(), QRectF(CX - 21, CLOUD_Y - 16, 42, 32)
         t = self._t
         return QRectF(seed.x() + (full.x() - seed.x()) * t, seed.y() + (full.y() - seed.y()) * t,
                       seed.width() + (full.width() - seed.width()) * t,
                       seed.height() + (full.height() - seed.height()) * t)
 
     def cloud_rect(self):
-        size = 70 if self.mode != 'idle' else 62
+        size = 50 if self.mode != 'idle' else 42
         return QRectF(CX - size / 2, CLOUD_Y - size * 0.40, size, size * 0.76)
 
     def badge_rect(self):
@@ -131,12 +161,12 @@ class LauncherPanel(QWidget):
         if not self.update_version or self.is_open or not (self.show_cloud or self.mode != 'idle'):
             return QRectF()
         cloud = self.cloud_rect()
-        return QRectF(cloud.right() - 12, cloud.top() - 6, 20, 20)
+        return QRectF(cloud.right() - 8, cloud.top() - 6, 16, 16)
 
     def set_update(self, version):
         self.update_version = version or ''
         self._layout()
-        self.setVisible(self.show_cloud or self.is_open or self.mode != 'idle' or bool(self.notice))
+        self._sync_visibility()
 
     def pill_text(self):
         text = t(self.status or MODE_TEXT.get(self.mode, ''))       # known texts are translated, the agent's own pass through
@@ -145,57 +175,76 @@ class LauncherPanel(QWidget):
     def pill_rect(self):
         if self.mode == 'idle':
             return QRectF()
-        width = QFontMetrics(theme.font(15)).horizontalAdvance(self.pill_text()) + 44
+        width = QFontMetrics(theme.font(12)).horizontalAdvance(self.pill_text()) + 24
         if not self.is_open:
-            width += 30                                     # room for the stop button
-        width = min(max(width, 120), 520)
-        top = self.composer_rect().bottom() + 12 if self.is_open else CLOUD_Y + 24
-        return QRectF(CX - width / 2, top, width, 40)
+            width += 20                                     # room for the stop button
+        width = min(max(width, 78), CARD_W)
+        top = self.composer_rect().bottom() + 6 if self.is_open else CLOUD_Y + 21
+        return QRectF(CX - width / 2, top, width, 28)
 
     def stop_rect(self):
         if self.mode == 'idle':
             return QRectF()
         if self.is_open:
             r = self.composer_rect()
-            size = 30 + 8 * self._wide
-            return QRectF(r.right() - size - 9, r.center().y() - size / 2, size, size)
+            size = 28
+            return QRectF(r.right() - size - 6, r.center().y() - size / 2, size, size)
         r = self.pill_rect()
-        return QRectF(r.right() - 33, r.center().y() - 13, 26, 26)
+        return QRectF(r.right() - 26, r.center().y() - 12, 24, 24)
 
     def mic_rect(self):
         if not self.is_open:
             return QRectF()
         r = self.composer_rect()
-        size = 30 + 8 * self._wide
-        right = r.right() - (size + 9) * (2 if self.mode != 'idle' else 1) - 4
+        size = 28
+        right = r.right() - 6 - size
+        if self.mode != 'idle':
+            right -= size + 2
         return QRectF(right, r.center().y() - size / 2, size, size)
 
     def notice_rect(self):
         if not self.notice:
             return QRectF()
-        fm = QFontMetrics(theme.font(15))
-        box = fm.boundingRect(QRect(0, 0, 472, 2000), int(Qt.TextFlag.TextWordWrap), self.notice)
-        width, height = min(520, max(160, box.width() + 48)), min(box.height() + 28, 150)
-        anchor = self.pill_rect().bottom() + 10 if self.mode != 'idle' else (
-            self.composer_rect().bottom() + 12 if self.is_open else CLOUD_Y + 34)
+        fm = QFontMetrics(theme.font(14, theme.QFont.Weight.Normal))
+        box = fm.boundingRect(QRect(0, 0, CARD_W - 32, 2000), int(Qt.TextFlag.TextWordWrap), self.notice)
+        width, height = min(CARD_W, max(116, box.width() + 32)), min(box.height() + 20, 166)
+        anchor = self.pill_rect().bottom() + 6 if self.mode != 'idle' else (
+            self.composer_rect().bottom() + 6 if self.is_open else CLOUD_Y + 21)
         return QRectF(CX - width / 2, anchor, width, height)
 
     def _layout(self):
         r = self.composer_rect()
         right_pad = r.right() - self.mic_rect().left() + 8 if self.is_open else 60
-        height = LINE_H + self._extra()
-        left = 20 + 8 * self._wide
-        self.editor.setGeometry(int(r.x() + left), int(r.center().y() - height / 2),
+        height = LINE_H
+        self.close_button.move(round(r.left()) - 7, round(r.top()) - 7)
+        left = 18
+        self.editor.setGeometry(int(r.x() + left), round(r.center().y() - height / 2),
                                 int(r.width() - left - right_pad), int(height) + 2)
+        self._fit_on_screen()
         self._remask()
         self.update()
+
+    def _fit_on_screen(self):
+        """Keep the visible panel in bounds without changing the saved cloud position."""
+        if self._anchor is None or self._drag_from is not None:
+            return
+        screen = QGuiApplication.screenAt(self._anchor + QPoint(int(CX), CLOUD_Y))
+        if not screen:
+            return
+        area = screen.availableGeometry().adjusted(9, 9, -9, -9)
+        rect = self.composer_rect() if self.is_open else self.cloud_rect().united(self.badge_rect())
+        rect = rect.united(self.pill_rect()).united(self.notice_rect()).toAlignedRect()
+        x = max(area.left() - rect.left(), min(self._anchor.x(), area.right() - rect.right()))
+        y = max(area.top() - rect.top(), min(self._anchor.y(), area.bottom() - rect.bottom()))
+        if self.pos() != QPoint(x, y):
+            self.move(x, y)
 
     def _remask(self):
         region = QRegion()
         if self._t > 0.02:
-            region += QRegion(self.capsule_rect().adjusted(-22, -22, 22, 22).toAlignedRect())
+            region += QRegion(self.capsule_rect().adjusted(-9, -9, 9, 9).toAlignedRect())
         if self._t < 0.98 and (self.show_cloud or self.mode != 'idle'):
-            region += QRegion(self.cloud_rect().adjusted(-26, -30, 26, 22).toAlignedRect())
+            region += QRegion(self.cloud_rect().adjusted(-15, -13, 15, 13).toAlignedRect())
         for rect in (self.pill_rect(), self.notice_rect()):
             if not rect.isEmpty():
                 region += QRegion(rect.adjusted(-10, -10, 10, 10).toAlignedRect())
@@ -204,7 +253,13 @@ class LauncherPanel(QWidget):
     # ---- state ------------------------------------------------------------
     def _set_t(self, value):
         self._t = float(value)
-        self.editor.setVisible(self._t > 0.9 and self.is_open)
+        visible = self._t > 0.9 and self.is_open
+        first_frame = visible and self.editor.isHidden()
+        self.editor.setVisible(visible)
+        if first_frame:
+            self.activateWindow()
+            self.editor.setFocus(Qt.FocusReason.ShortcutFocusReason)
+        self.close_button.setVisible(visible)
         self._remask()
         self.update()
 
@@ -232,53 +287,49 @@ class LauncherPanel(QWidget):
         """Where the cloud sits on the screen (global position)."""
         return self.mapToGlobal(QPoint(int(CX), int(CLOUD_Y)))
 
-    def _set_wide(self, value):
-        self._wide = float(value)
-        self._layout()
-
-    def _fit_width(self):
-        target = 1.0 if self.editor.toPlainText() else 0.0
-        if (self._grow.state() == QVariantAnimation.State.Running and self._grow.endValue() == target) or self._wide == target:
-            return
-        self._grow.stop()
-        if self.calm:
-            self._set_wide(target)
-            return
-        self._grow.setStartValue(self._wide)
-        self._grow.setEndValue(target)
-        self._grow.setDuration(160)
-        self._grow.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self._grow.start()
-
     def _animate(self, target):
         self._anim.stop()
-        if self.calm:
+        # Reopening before the first closing frame emits no valueChanged at t=1.
+        if self.calm or self._t == target:
             self._set_t(target)
             return
         self._anim.setStartValue(self._t)
         self._anim.setEndValue(float(target))
-        self._anim.setDuration(280 if target else 190)
-        self._anim.setEasingCurve(QEasingCurve.Type.OutBack if target else QEasingCurve.Type.InOutCubic)
+        self._anim.setDuration(110 if target else 100)
+        self._anim.setEasingCurve(QEasingCurve.Type.OutCubic if target else QEasingCurve.Type.InOutCubic)
         self._anim.start()
 
+    def _sync_visibility(self):
+        visible = self.show_cloud or self.is_open or self.mode != 'idle' or bool(self.notice)
+        self.setVisible(visible and not self._dismissed)
+
+    def dismiss(self):
+        """Hide all floating UI until explicitly reopened, even if a worker finishes late."""
+        self._dismissed = True
+        self.close_composer()
+        self.show_notice('')
+
+    def restore(self):
+        self._dismissed = False
+        self._sync_visibility()
+
     def open_composer(self):
+        self._dismissed = False
         self.is_open, self._hist_i = True, -1
+        self._layout()
         self.show()
         self.raise_()
         self.activateWindow()
         self._animate(1.0)
-        QTimer.singleShot(0 if self.calm else 240, self._focus_editor)
-        self._sync_tick()
-
-    def _focus_editor(self):
-        if self.is_open:
-            self.editor.show()
-            self.activateWindow()
+        if self.editor.isVisible():
             self.editor.setFocus(Qt.FocusReason.ShortcutFocusReason)
+        self._sync_tick()
+        self.composer_opened.emit()
 
     def close_composer(self):
         self.is_open = False
         self.editor.hide()
+        self.close_button.hide()
         self._animate(0.0)
         self._layout()
         self._sync_tick()
@@ -292,7 +343,7 @@ class LauncherPanel(QWidget):
             self.status, self.level = '', 0.0
         self._layout()
         self._sync_tick()
-        self.setVisible(self.show_cloud or self.is_open or mode != 'idle' or bool(self.notice))
+        self._sync_visibility()
 
     def set_status(self, text):
         self.status = text
@@ -306,15 +357,15 @@ class LauncherPanel(QWidget):
         self.level = level
 
     def show_notice(self, text, seconds=14):
-        self.notice = t(text.strip())
+        self.notice = '' if self._dismissed else t(text.strip())
         self._notice_timer.stop()
         if self.notice and seconds:
             self._notice_timer.start(int(seconds * 1000))
         self._layout()
-        self.setVisible(self.show_cloud or self.is_open or self.mode != 'idle' or bool(self.notice))
+        self._sync_visibility()
 
     def _sync_tick(self):
-        busy = self.isVisible() and not self.calm
+        busy = self.isVisible() and not self.calm and self.mode != 'idle'
         if busy and not self._tick.isActive():
             self._tick.start()
         elif not busy:
@@ -329,7 +380,7 @@ class LauncherPanel(QWidget):
         self._tick.stop()
 
     def _advance(self):
-        self._phase += 0.035 if self.mode == 'idle' else 0.11
+        self._phase += 0.11
         self._shown_level += (self.level - self._shown_level) * 0.35
         self.update()
 
@@ -358,12 +409,13 @@ class LauncherPanel(QWidget):
 
     def place(self, pos=None):
         """Move to a saved position if it is still on a screen, else top centre of the main screen."""
-        if pos and any(s.availableGeometry().contains(QPoint(pos[0] + W // 2, pos[1] + 40))
+        if pos and any(s.availableGeometry().contains(QPoint(pos[0] + W // 2, pos[1] + CLOUD_Y))
                        for s in QGuiApplication.screens()):
-            self.move(pos[0], pos[1])
-            return
-        area = QGuiApplication.primaryScreen().availableGeometry()
-        self.move(area.center().x() - W // 2, area.top() + 10)
+            self._anchor = QPoint(*pos)
+        else:
+            area = QGuiApplication.primaryScreen().availableGeometry()
+            self._anchor = QPoint(area.center().x() - W // 2, area.top() + 10)
+        self._fit_on_screen()
 
     # ---- mouse ------------------------------------------------------------
     def _target(self, pos):
@@ -383,6 +435,7 @@ class LauncherPanel(QWidget):
     def mousePressEvent(self, e):
         if e.button() == Qt.MouseButton.LeftButton:
             self._press = self._target(e.position().toPoint())
+            self.update()
             self._drag_from = e.globalPosition().toPoint() - self.frameGeometry().topLeft()
             self._dragged = False
 
@@ -406,7 +459,10 @@ class LauncherPanel(QWidget):
     def mouseReleaseEvent(self, e):
         target, self._drag_from = self._press, None
         self._press = None
+        self.update()
         if self._dragged:
+            self._anchor = self.pos()
+            self._fit_on_screen()
             self.moved.emit(self.x(), self.y())
             return
         if target != self._target(e.position().toPoint()):
@@ -428,36 +484,43 @@ class LauncherPanel(QWidget):
 
     # ---- painting ---------------------------------------------------------
     def _glass(self, p, rect, radius, focus):
-        """Thick glass: soft outer glow, tinted body lit from within, bright rim with a fine inner line."""
+        """Tinted glass. Keep the reading area denser than the edges, without sampling the desktop."""
         path = QPainterPath()
         path.addRoundedRect(rect, radius, radius)
-        if focus:
-            for width, alpha in ((18, 12), (12, 26), (7, 52)):         # glow that spills onto the desktop
-                p.strokePath(path, QPen(theme.accent(alpha), width))
+        for width, alpha in ((12, 6), (7, 10), (3, 16)):
+            p.strokePath(path.translated(0, 2), QPen(QColor(28, 8, 32, alpha), width))
+
+        light = theme.GLASS_BOTTOM.lightness() > 128
+        tint = QColor(theme.GLASS_BOTTOM)
+        frost = QColor(theme.GLASS_TOP)
+        dense = rect.height() > COMPOSER_H
+        if theme.SOLID:
+            tint.setAlpha(255)
+            frost.setAlpha(255)
         else:
-            p.strokePath(path.translated(0, 3), QPen(QColor(40, 8, 40, 46), 7))
-        fill = QLinearGradient(0, rect.top(), 0, rect.bottom())
-        fill.setColorAt(0.0, theme.GLASS_TOP)
-        fill.setColorAt(1.0, theme.GLASS_BOTTOM)
-        p.fillPath(path, fill)
-        p.save()
-        p.setClipPath(path)
-        core = QRadialGradient(rect.center().x(), rect.center().y() + rect.height() * 0.15, rect.width() * 0.55)
-        core.setColorAt(0.0, QColor(*theme.CORE, 58))                   # the middle glows a little lighter
-        core.setColorAt(1.0, QColor(*theme.CORE, 0))
-        p.fillRect(rect, core)
-        sheen = QLinearGradient(0, rect.top(), 0, rect.top() + rect.height() * 0.5)
-        sheen.setColorAt(0.0, QColor(255, 255, 255, 44))
-        sheen.setColorAt(1.0, QColor(255, 255, 255, 0))
-        p.fillRect(rect, sheen)
-        p.restore()
-        if focus:
-            p.strokePath(path, QPen(QColor(theme.PINK), 3.2))
-            inner = QPainterPath()
-            inner.addRoundedRect(rect.adjusted(2.2, 2.2, -2.2, -2.2), max(radius - 2.2, 1), max(radius - 2.2, 1))
-            p.strokePath(inner, QPen(QColor(*theme.RIM, 150), 1.0))
-        else:
-            p.strokePath(path, QPen(QColor(255, 255, 255, 60), 1.4))
+            tint.setAlpha(225 if dense else 202 if light else 218)
+            frost.setAlpha(238 if dense else 220)
+        body = QLinearGradient(0, rect.top(), 0, rect.bottom())
+        body.setColorAt(0, frost.lighter(105))
+        body.setColorAt(.44, frost)
+        body.setColorAt(.86, tint)
+        body.setColorAt(1, frost)
+        p.fillPath(path, body)
+
+        # A diagonal reflection follows the capsule as it opens. Keep the centre clear for type.
+        if not theme.SOLID:
+            sheen = QLinearGradient(rect.topLeft(), rect.bottomRight())
+            for at, alpha in ((0, 95), (.18, 12), (.60, 0), (.82, 60), (1, 5)):
+                sheen.setColorAt(at, QColor(255, 255, 255, alpha if light else alpha // 3))
+            p.fillPath(path, sheen)
+        edge = QLinearGradient(0, rect.top(), 0, rect.bottom())
+        edge.setColorAt(0, QColor(255, 255, 255, 244))
+        edge.setColorAt(.45, QColor(255, 255, 255, 120))
+        edge.setColorAt(1, theme.accent(235) if focus else QColor(*theme.RIM, 130))
+        p.strokePath(path, QPen(edge, 1.25 if focus else 1))
+        inset = QPainterPath()
+        inset.addRoundedRect(rect.adjusted(1.5, 1.5, -1.5, -1.5), radius - 1.5, radius - 1.5)
+        p.strokePath(inset, QPen(QColor(255, 255, 255, 108 if light else 42), .85))
 
     def paintEvent(self, _e):
         p = QPainter(self)
@@ -467,50 +530,46 @@ class LauncherPanel(QWidget):
 
         notice = self.notice_rect()
         if not notice.isEmpty():
-            self._glass(p, notice, 18, False)
+            self._glass(p, notice, 14, False)
             p.setPen(theme.TEXT)
-            p.setFont(theme.font(15, theme.QFont.Weight.Normal))
-            p.drawText(notice.adjusted(24, 12, -24, -12),
+            p.setFont(theme.font(14, theme.QFont.Weight.Normal))
+            p.drawText(notice.adjusted(16, 10, -16, -10),
                        int(Qt.TextFlag.TextWordWrap | Qt.AlignmentFlag.AlignVCenter), self.notice)
 
         pill = self.pill_rect()
         if not pill.isEmpty():
-            path = QPainterPath()
-            path.addRoundedRect(pill, 20, 20)
-            p.strokePath(path.translated(0, 3), QPen(QColor(40, 8, 40, 40), 6))
-            p.fillPath(path, theme.PILL)
-            p.strokePath(path, QPen(QColor(255, 255, 255, 46), 1.2))
+            self._glass(p, pill, 14, False)
             p.setPen(theme.TEXT_DIM)
-            p.setFont(theme.font(15))
-            room = pill.adjusted(20, 0, -20 if self.is_open else -44, 0)
+            p.setFont(theme.font(12))
+            room = pill.adjusted(12, 0, -12 if self.is_open else -30, 0)
             text = QFontMetrics(p.font()).elidedText(self.pill_text(), Qt.TextElideMode.ElideRight, int(room.width()))
             p.drawText(room, int(Qt.AlignmentFlag.AlignVCenter | Qt.AlignmentFlag.AlignHCenter), text)
             if not self.is_open:
                 stop = self.stop_rect()
-                art.paint_stop(p, stop.center().x(), stop.center().y(), 24, self._hover == 'stop')
+                art.paint_stop(p, stop.center().x(), stop.center().y(), 17, self._hover == 'stop')
 
         if t > 0.02:
             rect = self.capsule_rect()
             p.setOpacity(min(1.0, t * 1.7))
-            self._glass(p, rect, min(rect.height() / 2, 31), self.editor.hasFocus() or t < 1)
+            self._glass(p, rect, min(rect.height() / 2, 21), self.editor.hasFocus() or t < 1)
             p.setOpacity(max(0.0, (t - 0.75) * 4))
             mic = self.mic_rect()
             if not mic.isEmpty():
                 if self._hover == 'mic' or self.mode == 'listening':
                     p.setPen(Qt.PenStyle.NoPen)
-                    p.setBrush(QColor(255, 255, 255, 34))
+                    p.setBrush(QColor(160, 42, 93, 26) if theme.NAME == 'rose' else QColor(255, 255, 255, 34))
                     p.drawEllipse(mic)
                 listening = self.mode == 'listening'
-                art.paint_mic(p, mic.center().x(), mic.center().y(), mic.width() * 0.62,
-                              QColor(theme.PINK_SOFT) if listening else theme.TEXT,
+                art.paint_mic(p, mic.center().x(), mic.center().y(), mic.width() * 0.55,
+                              QColor(theme.PINK_DEEP if theme.NAME == 'rose' else theme.PINK_SOFT) if listening else theme.TEXT,
                               self._shown_level if listening else None)
             if self.mode != 'idle':
                 stop = self.stop_rect()
-                art.paint_stop(p, stop.center().x(), stop.center().y(), stop.width() - 2, self._hover == 'stop')
+                art.paint_stop(p, stop.center().x(), stop.center().y(), stop.width() - 7, self._hover == 'stop')
             p.setOpacity(1.0)
 
         if t < 0.98 and (self.show_cloud or self.mode != 'idle'):
-            size = self.cloud_rect().width() * (1 + 0.05 * (self._hover == 'cloud'))
+            size = self.cloud_rect().width() * (0.95 if self._press == 'cloud' else 1.04 if self._hover == 'cloud' else 1)
             level = self._shown_level if self.mode == 'listening' else (0.06 if self.mode == 'working' else 0.0)
             art.paint_cloud(p, CX, CLOUD_Y, size * (1 - 0.35 * t), level, self._phase, opacity=1 - t, mode=self.mode,
                             arrow=not self.arrow_out, arrow_scale=self._arrow_scale)

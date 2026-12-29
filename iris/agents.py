@@ -69,6 +69,7 @@ def detect(refresh=False, cfg=None):
     return found
 
 
+_proxy_refresh = threading.Lock()
 _lists = {}                      # name -> (fetched at, list)
 
 
@@ -220,11 +221,11 @@ def nvidia_pick():
     return next((n for n in nvidia_models(60) if nvidia_state(n) in ('yes', 'words', 'text') and not limited(n)), '')
 
 
-def _fetch_proxy_routes():
+def _fetch_proxy_routes(timeout=5):
     try:
         base, key = _proxy()
         req = urllib.request.Request(base + '/models', headers={'Authorization': 'Bearer ' + key})
-        with urllib.request.urlopen(req, timeout=5) as r:
+        with urllib.request.urlopen(req, timeout=timeout) as r:
             return sorted(m['id'] for m in json.load(r).get('data', []))
     except (OSError, ValueError, KeyError, TypeError):
         return []
@@ -247,7 +248,23 @@ def proxy_routes(max_age=0):
 
     [] when no key is set or the API cannot be reached.
     """
-    return _fresh('proxy', _fetch_proxy_routes, max_age)
+    with _proxy_refresh:
+        return _fresh('proxy', _fetch_proxy_routes, max_age)
+
+
+def warm_proxy_routes():
+    """Refresh a stale catalogue while the user types or speaks. Never send a prompt or screenshot here."""
+    if time.time() - _lists.get('proxy', (0, []))[0] < 60 or _proxy_refresh.locked():
+        return
+
+    def warm():
+        with _proxy_refresh:
+            if time.time() - _lists.get('proxy', (0, []))[0] >= 60:
+                routes = _fetch_proxy_routes(timeout=1)
+                if routes:                            # let the actual request retry a failed prefetch
+                    _lists['proxy'] = (time.time(), routes)
+
+    threading.Thread(target=warm, daemon=True).start()
 
 
 def agy_models(max_age=0):

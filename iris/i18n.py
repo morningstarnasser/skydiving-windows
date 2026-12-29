@@ -22,6 +22,8 @@ def t(text):
 
 EN = {
     # ---- panel and tray
+    'Eingabe anzeigen': 'Show Composer', 'Iris stoppen und Eingabe ausblenden': 'Stop Iris and Hide Composer',
+    'Weitere': 'Other', 'Hellrosa': 'Light pink',
     'Ich höre zu': 'Listening', 'Verstehe …': 'Understanding …', 'Arbeite …': 'Working …',
     'Anfrage an Iris': 'Request to Iris', 'Antwort schließen': 'Dismiss reply',
     'Stopp (Strg+Umschalt+.)': 'Stop (Ctrl+Shift+.)', 'Sprechen (Strg+D)': 'Talk (Ctrl+D)', 'Iris öffnen': 'Open Iris',
@@ -92,8 +94,8 @@ EN = {
     'Agent': 'Agent', 'Modell': 'Model', 'Ablauf': 'Run', 'Neu erkennen': 'Detect again',
     'Iris findet alle Agenten, die auf diesem PC installiert und angemeldet sind.': 'Iris finds every agent that is installed and signed in on this PC.',
     'Modelle werden abgerufen …': 'Fetching models …', 'Modell für den gewählten Agenten': 'Model for the selected agent',
-    'Leer lassen für das Standardmodell des Agenten. Für die direkte API stehen hier deren Modelle, bei agy die Gemini-Modelle deines Google-Kontos, bei lokalen Modellen alle Ollama-Modelle. Die Liste wird bei jedem Öffnen und laufend neu abgerufen.':
-        "Leave empty for the agent's default model. For the direct API this lists its models, for agy the Gemini models of your Google account, for local models all Ollama models. The list is fetched anew every time and kept current.",
+    'Die Liste wird jede Minute aktualisiert. Die direkte API gruppiert Modelle nach Anbieter und Familie. Neuere Versionen stehen oben.':
+        'The list refreshes every minute. The direct API groups models by provider and family, newest versions first.',
     'Denkaufwand auf der direkten Route': 'Reasoning effort on the direct route',
     'Gilt für GPT-Modelle über die direkte API. Niedrig antwortet am schnellsten.':
         'Applies to GPT models over the direct API. Low answers fastest.',

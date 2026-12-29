@@ -2,8 +2,12 @@
 import ctypes
 from PySide6.QtGui import QColor, QFont
 
-# Two looks: 'blue' (default) and 'pink'. apply() switches every colour below and rebuilds the stylesheet.
+# Light rose (default), blue and pink. apply() switches every colour below and rebuilds the stylesheet.
 PALETTES = {
+    'rose': {'accent': '#F697B9', 'soft': '#FFD6E5', 'deep': '#A43963', 'ink': '#752946',
+             'cloud': ((255, 239, 246), (255, 193, 217), (245, 143, 183)), 'shadow': (113, 31, 67), 'halo': (249, 126, 172),
+             'rim': (160, 65, 102), 'core': (246, 166, 200), 'glass_top': (255, 242, 248, 250), 'glass_bottom': (255, 212, 230, 249),
+             'pill': (255, 220, 235, 248), 'text': (69, 24, 46), 'text_dim': (94, 34, 63), 'on_accent': '#2A0A1C'},
     'blue': {'accent': '#3D9BFF', 'soft': '#8CCBFF', 'deep': '#1F6FE5', 'ink': '#123E9C',
              'cloud': ((222, 240, 255), (98, 178, 255), (38, 112, 236)), 'shadow': (18, 58, 150), 'halo': (110, 180, 255),
              'rim': (214, 232, 255), 'core': (132, 150, 236), 'glass_top': (60, 68, 132, 236), 'glass_bottom': (34, 38, 96, 240),
@@ -18,7 +22,7 @@ _TO_BLUE = {'#241028': '#131A33', '#321838': '#1B2444', '#4B2A52': '#2D3A66', '#
             '#5E3566': '#3B4A80', '#55305D': '#324173', '#3A1D40': '#1E2850', '#33193A': '#1A2346', '#2A1230': '#162040',
             '#2E1634': '#1A2548', '#D9B8CC': '#B8C6E6', '#E8CFE0': '#D2DCF2', '#F4C6DD': '#C6DBFF', '#8E7389': '#7482A8',
             '#7A5683': '#5669A0', '#63406B': '#43528A', '#FFC2DC': '#C2E0FF', '#FFF4FA': '#F4F8FF', '#2A0A1C': '#061A3A'}
-NAME = 'blue'
+NAME = 'rose'
 PINK = PINK_SOFT = PINK_DEEP = MAGENTA = ''           # accent colours of the active look (names kept from the first design)
 CLOUD = SHADOW = HALO = RIM = CORE = ()
 GLASS_TOP = GLASS_BOTTOM = PILL = TEXT = TEXT_DIM = None
@@ -31,11 +35,29 @@ def accent(alpha=255):
     return c
 
 
-def apply(name='blue'):
+def overlay_plate(alpha):
+    """Keep the plate behind light annotations dark on every theme."""
+    color = QColor(TEXT if GLASS_BOTTOM.lightness() > 128 else GLASS_BOTTOM)
+    color.setAlpha(alpha)
+    return color
+
+
+def _solid_surfaces():
+    """Respect the Windows transparency preference without polling it during painting."""
+    import winreg
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r'Software\Microsoft\Windows\CurrentVersion\Themes\Personalize') as key:
+            return not winreg.QueryValueEx(key, 'EnableTransparency')[0]
+    except OSError:
+        return False
+
+
+def apply(name='rose'):
     """Switch the look. Windows opened afterwards use it; the panel repaints with it at once."""
-    global NAME, PINK, PINK_SOFT, PINK_DEEP, MAGENTA, CLOUD, SHADOW, HALO, RIM, CORE
+    global SOLID, NAME, PINK, PINK_SOFT, PINK_DEEP, MAGENTA, CLOUD, SHADOW, HALO, RIM, CORE
     global GLASS_TOP, GLASS_BOTTOM, PILL, TEXT, TEXT_DIM, BG, CARD, LINE, QSS
-    NAME = name if name in PALETTES else 'blue'
+    NAME = name if name in PALETTES else 'rose'
+    SOLID = _solid_surfaces()
     look = PALETTES[NAME]
     PINK, PINK_SOFT, PINK_DEEP, MAGENTA = look['accent'], look['soft'], look['deep'], look['ink']
     CLOUD, SHADOW, HALO, RIM, CORE = look['cloud'], look['shadow'], look['halo'], look['rim'], look['core']
@@ -46,8 +68,10 @@ def apply(name='blue'):
     if NAME == 'blue':
         for plum, navy in _TO_BLUE.items():
             sheet = sheet.replace(plum, navy)
-        sheet = sheet.replace('#FF8FC0', look['soft']).replace('#FF5FA2', look['accent'])
-    QSS = sheet
+    QSS = sheet.replace('#FF8FC0', look['soft']).replace('#FF5FA2', look['accent'])
+
+    if NAME == 'rose' and not SOLID:
+        QSS += _ROSE_GLASS
 
 
 def font(px, weight=QFont.Weight.Medium):
@@ -64,6 +88,29 @@ def reduced_motion():
     ctypes.windll.user32.SystemParametersInfoW(0x1042, 0, ctypes.byref(on), 0)
     return not on.value
 
+
+_ROSE_GLASS = '''
+QWidget#settingsPage {
+    background: qradialgradient(cx:0.92, cy:0.06, radius:1.08, fx:0.92, fy:0.06,
+        stop:0 #663050, stop:0.56 #351C40, stop:1 #20142C);
+}
+QFrame#card {
+    background: qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 rgba(255,235,249,32),stop:0.48 rgba(255,220,249,14),stop:1 rgba(45,18,53,68));
+    border: 1px solid rgba(255,218,242,44); border-top-color: rgba(255,241,249,83); border-radius: 16px;
+}
+QFrame#card QLabel#dim { color: #ECD3E3; }
+QListWidget#nav { background: qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #301A35,stop:1 #1B1021);
+    border-right: 1px solid rgba(255,230,250,26); }
+QListWidget#nav::item:selected, QPushButton#primary {
+    background: qlineargradient(x1:0,y1:0,x2:0.2,y2:1,stop:0 #FFD9EA,stop:1 #F697B9); color: #351126;
+}
+QFrame#card QComboBox, QFrame#card QLineEdit, QFrame#card QSpinBox, QFrame#card QPlainTextEdit {
+    background: rgba(30,9,33,128); border-color: rgba(255,221,243,60);
+}
+QFrame#card QComboBox:focus, QFrame#card QLineEdit:focus, QFrame#card QSpinBox:focus,
+QFrame#card QPlainTextEdit:focus { border-color: #F697B9; }
+QFrame#card QRadioButton::indicator:checked { width: 12px; height: 12px; border-radius: 10px; background: #F697B9; border: 4px solid #512040; }
+'''
 
 _QSS = '''
 QWidget { background: {BG}; color: #FFF4FA; font-family: "Segoe UI Variable Text", "Segoe UI"; font-size: 14px; }
@@ -92,6 +139,10 @@ QPushButton#ghost:hover { color: #FFFFFF; }
 QLineEdit, QPlainTextEdit, QTextEdit, QComboBox, QSpinBox { background: #1C0C20; border: 1px solid {LINE};
     border-radius: 9px; padding: 7px 10px; selection-background-color: {PINK}; selection-color: #2A0A1C; }
 QLineEdit:focus, QPlainTextEdit:focus, QTextEdit:focus, QComboBox:focus, QSpinBox:focus { border: 2px solid {PINK}; padding: 6px 9px; }
+QFrame#card QMenu#routeMenu { background: #2A1230; border: 1px solid #63406B; padding: 5px; }
+QMenu#routeMenu::item { padding: 5px 26px; border-radius: 5px; }
+QMenu#routeMenu::item:selected { background: {PINK}; color: #2A0A1C; }
+QMenu#routeMenu::separator { height: 1px; background: #63406B; margin: 4px 8px; }
 QComboBox::drop-down { border: none; width: 26px; }
 QComboBox QAbstractItemView { background: #2A1230; border: 1px solid {LINE}; selection-background-color: {PINK}; selection-color: #2A0A1C; }
 QCheckBox, QRadioButton { background: transparent; spacing: 10px; padding: 4px 0; }
@@ -112,4 +163,4 @@ QScrollBar::add-line, QScrollBar::sub-line { height: 0; width: 0; }
 QScrollArea { border: none; }
 '''
 
-apply('blue')
+apply('rose')

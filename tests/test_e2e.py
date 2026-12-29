@@ -1020,11 +1020,13 @@ def test_every_interface_text_has_an_english_version(iris):
     assert leftovers == [], leftovers
 
 
-def test_look_is_blue_by_default_and_can_be_switched_to_pink(iris):
+def test_look_is_light_rose_by_default_and_can_switch_to_blue_and_pink(iris):
     from iris import config
     from iris.ui import theme
-    assert config.DEFAULTS['theme'] == 'blue'
+    assert config.DEFAULTS['theme'] == 'rose'
     app = iris.start()
+    assert theme.NAME == 'rose' and theme.PINK == '#F697B9' and theme.PINK in theme.QSS
+    app.apply_settings(dict(app.cfg, theme='blue'))
     assert theme.NAME == 'blue' and theme.PINK == '#3D9BFF' and '#FF5FA2' not in theme.QSS
     window = app.open_settings()
     app.apply_settings(dict(window.values(), theme='pink'))

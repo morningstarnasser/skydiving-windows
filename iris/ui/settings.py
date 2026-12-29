@@ -8,6 +8,7 @@ from .. import agents, capture, config, control, voice
 from .. import i18n
 from ..i18n import t
 from . import art, theme
+from .model_picker import ModelPicker
 
 _KEYS = {Qt.Key.Key_Space: 'space', Qt.Key.Key_Period: '.', Qt.Key.Key_Comma: ',', Qt.Key.Key_Minus: '-',
          Qt.Key.Key_Return: 'enter', Qt.Key.Key_Enter: 'enter', Qt.Key.Key_Tab: 'tab', Qt.Key.Key_Home: 'home',
@@ -110,7 +111,7 @@ class SettingsWindow(QWidget):
                             (t('Steuerung'), self._control), (t('Aufzeichnungen'), self._recordings),
                             (t('Gedächtnis'), self._memory), (t('Entwickler'), self._developer)):
             self.nav.addItem(name)
-            inner = QWidget()
+            inner = QWidget(objectName='settingsPage')
             col = QVBoxLayout(inner)
             col.setContentsMargins(26, 22, 26, 22)
             col.setSpacing(16)
@@ -193,7 +194,7 @@ class SettingsWindow(QWidget):
                  self._check('check_updates', t('Einmal am Tag nach einer neuen Version suchen')),
                  hint(t('Fragt GitHub nach dem neuesten Release und sendet nichts über diesen PC. Installiert wird erst auf deinen Klick.')),
                  field(t('Sprache der Oberfläche'), self._combo('ui_language', i18n.LANGUAGES)),
-                 field(t('Farbschema'), self._combo('theme', [('blue', t('Blau')), ('pink', t('Pink'))]), t('Gilt für neu geöffnete Fenster.'))),
+                 field(t('Farbschema'), self._combo('theme', [('rose', t('Hellrosa')), ('blue', t('Blau')), ('pink', t('Pink'))]), t('Gilt für neu geöffnete Fenster.'))),
             card(t('Eigene Anweisungen'), self.instructions,
                  hint(t('Wird jeder Anfrage mitgegeben.'))),
         ]
@@ -201,7 +202,7 @@ class SettingsWindow(QWidget):
     def _agents(self):
         self.agent_group, self.agent_box = QButtonGroup(self), QVBoxLayout()
         self.agent_box.setSpacing(2)
-        self.model = QComboBox()
+        self.model = ModelPicker()
         self.model.setMinimumWidth(320)
         self.model.setMaxVisibleItems(18)
         self.model.activated.connect(lambda _i: self._choice_made())
@@ -220,9 +221,7 @@ class SettingsWindow(QWidget):
             card(t('Agent'), line, self.agent_box),
             card(t('Modell'),
                  field(t('Modell für den gewählten Agenten'), self.model,
-                       'Leer lassen für das Standardmodell des Agenten. Für die direkte API stehen hier deren Modelle, '
-                       'bei agy die Gemini-Modelle deines Google-Kontos, bei lokalen Modellen alle Ollama-Modelle. '
-                       'Die Liste wird bei jedem Öffnen und laufend neu abgerufen.'),
+                       'Die Liste wird jede Minute aktualisiert. Die direkte API gruppiert Modelle nach Anbieter und Familie. Neuere Versionen stehen oben.'),
                  self.model_note,
                  field(t('Denkaufwand auf der direkten Route'), self._combo('direct_effort', [('low', t('Niedrig (am schnellsten)')), ('medium', t('Mittel')), ('high', t('Hoch')), ('', t('Vorgabe des Modells'))]),
                        t('Gilt für GPT-Modelle über die direkte API. Niedrig antwortet am schnellsten.')),
@@ -288,14 +287,16 @@ class SettingsWindow(QWidget):
     def _show_models(self, agent, names):
         if agent != self._model_agent:
             return                                  # the user switched agents while the list was loading
-        if self.model.view().isVisible():
+        if self.model.view().isVisible() or (self.model.route_menu and self.model.route_menu.isVisible()):
             return                                  # never change the list under the user's hand
         if agent == 'nvidia' and agents.nvidia_checking():
             QTimer.singleShot(4000, self, self.refresh_models)      # models are still being tried for pictures
         typed = self._current_model()
         self.model.clear()
-        if names:
-            self.model.addItem(t('Automatisch (immer das neueste)') if agent == 'direct' else t('Automatisch (bestes, das gerade antwortet)') if agent == 'nvidia' else t('Standardmodell des Agenten'), '')
+        if names and agent == 'direct':
+            self.model.add_routes(names)
+        elif names:
+            self.model.addItem(t('Automatisch (bestes, das gerade antwortet)') if agent == 'nvidia' else t('Standardmodell des Agenten'), '')
             for name in names:
                 state = agents.nvidia_state(name) if agent == 'nvidia' else 'yes'
                 self.model.addItem(name + (t('   ·   Kontingent aufgebraucht') if agents.limited(name) else
@@ -328,6 +329,8 @@ class SettingsWindow(QWidget):
 
     def _current_model(self):
         """The model name behind the field: '' for the automatic entry."""
+        if not self.model.isEditable():
+            return self.model.currentData() or ''
         text = self.model.currentText().strip()
         index = self.model.findText(text) if text else -1
         return (self.model.itemData(index) or '') if index >= 0 else text
@@ -337,7 +340,7 @@ class SettingsWindow(QWidget):
         self.cfg['agent'], self.cfg['models'] = self._chosen_agent(), models
         self.agent_chosen.emit(self.cfg['agent'], dict(models))
         self.message.setStyleSheet('color: #7CE0A3;')
-        self.message.setText(t('Übernommen: ') + (self._current_model() or self.model.currentText() or t(agents.LABELS.get(self.cfg['agent'], self.cfg['agent']))))
+        self.message.setText(t('Übernommen: ') + (self.model.currentText() or t(agents.LABELS.get(self.cfg['agent'], self.cfg['agent']))))
 
     def _models(self):
         self._model_map[self._model_agent] = self._current_model()

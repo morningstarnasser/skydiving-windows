@@ -430,15 +430,18 @@ def test_the_screen_in_words_names_a_real_button_and_reads_real_text(tmp_path, m
     from iris import sight
     window = subprocess.Popen([sys.executable, '-c', (
         'import sys\nfrom PySide6.QtWidgets import *\nfrom PySide6.QtCore import Qt\na = QApplication(sys.argv)\n'
-        'w = QWidget(); w.setWindowTitle("Iris Sichttest"); w.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint)\n'
+        # Other windows change the orientation Windows OCR infers. Keep a real window on a plain
+        # background, with a distinct title so recognising the title cannot satisfy the label check.
+        'bg = QWidget(); bg.setStyleSheet("background: white"); bg.showFullScreen()\n'
+        'w = QWidget(); w.setWindowTitle("Iris OCR fixture"); w.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint)\n'
         'w.setStyleSheet("background: white; color: black; font-size: 22px")\n'
         'box = QVBoxLayout(w); box.addWidget(QLabel("Kontostand Sichttest")); box.addWidget(QPushButton("Absenden"))\n'
-        'w.setGeometry(300, 300, 460, 170); w.show(); a.exec()')])
+        'w.setGeometry(300, 300, 460, 170); w.show(); w.raise_(); a.exec()')])
     try:
         user32, hwnd, deadline = ctypes.windll.user32, 0, time.time() + 15
         while not hwnd and time.time() < deadline:
             time.sleep(.1)
-            hwnd = user32.FindWindowW(None, 'Iris Sichttest')
+            hwnd = user32.FindWindowW(None, 'Iris OCR fixture')
         assert hwnd, 'the test window did not open'
         time.sleep(.6)
         monkeypatch.setattr(sight, '_windows', lambda: (hwnd,))

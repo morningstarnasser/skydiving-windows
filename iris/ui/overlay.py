@@ -25,6 +25,9 @@ class Overlay(QWidget):
         self._flight = None      # {'from', 'to', 'born', 'time', 'back'} while the pointer flies out or home
         self._tick = QTimer(self, interval=16)
         self._tick.timeout.connect(self._advance)
+        self._drawing_timer = QTimer(self, singleShot=True, interval=6000)
+        self._drawing_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self._drawing_timer.timeout.connect(self._clear_drawings)
         self.cover(0)
 
     def cover(self, display):
@@ -104,9 +107,17 @@ class Overlay(QWidget):
         if 'r' in shape:
             s['r'] = shape['r'] / self.screen().devicePixelRatio()
         self.shapes.append(s)
+        if s['shape'] != 'review':
+            self._drawing_timer.start()
+        self._refresh()
+
+    def _clear_drawings(self):
+        # Notes are persistent. Pending confirmations have their own deadline.
+        self.shapes = [s for s in self.shapes if s['shape'] in ('note', 'review')]
         self._refresh()
 
     def erase(self):
+        self._drawing_timer.stop()
         self.shapes.clear()
         self._refresh()
 
@@ -128,7 +139,10 @@ class Overlay(QWidget):
 
     # ---- painting ---------------------------------------------------------
     def paintEvent(self, _e):
-        p = QPainter(self)
+        with QPainter(self) as painter:
+            self._paint_overlay(painter)
+
+    def _paint_overlay(self, p):
         p.setRenderHint(QPainter.RenderHint.Antialiasing)
         for s in self.shapes:
             color = QColor(theme.PINK if s.get('color') in (None, '#FF5FA2') else s['color'])      # the default ink follows the look
@@ -144,8 +158,8 @@ class Overlay(QWidget):
                 ring = QPainterPath()
                 ring.addEllipse(s['p1'], s['r'], s['r'])
                 p.strokePath(ring, QPen(QColor(20, 4, 20, 130), 8))
-                p.strokePath(ring, QPen(QColor(s['color']), 4))
-                self._label(p, s['p1'] + QPointF(s['r'] + 8, -16), s['text'] + '?', QColor(s['color']))
+                p.strokePath(ring, QPen(color, 4))
+                self._label(p, s['p1'] + QPointF(s['r'] + 8, -16), s['text'] + '?', color)
                 continue
             kind, a, b = s['shape'], s['p1'], s.get('p2')
             if kind == 'label':
@@ -177,7 +191,6 @@ class Overlay(QWidget):
         elif self.cursor is not None:
             dip = max(0.0, 1 - (now - self._pressed) / 0.18)
             art.paint_agent_cursor(p, self.cursor.x(), self.cursor.y(), self.pointer_size, scale=1 - 0.16 * math.sin(math.pi * dip))
-        p.end()
 
     def _paint_flight(self, p, now):
         """The pointer on its way out of the cloud or back into it: an arc, growing or shrinking, with a fading trail."""
@@ -214,7 +227,7 @@ class Overlay(QWidget):
         rect = QRectF((self.width() - box.width()) / 2 - 28, self.height() * 0.20, box.width() + 56, box.height() + 36)
         plate = QPainterPath()
         plate.addRoundedRect(rect, 22, 22)
-        p.fillPath(plate, QColor(theme.GLASS_BOTTOM.red(), theme.GLASS_BOTTOM.green(), theme.GLASS_BOTTOM.blue(), 215))
+        p.fillPath(plate, theme.overlay_plate(215))
         p.strokePath(plate, QPen(QColor(255, 255, 255, 46), 1.4))
         p.setFont(font)
         p.setPen(QColor(s.get('color', '#FFFFFF')))
@@ -226,7 +239,7 @@ class Overlay(QWidget):
         rect = QRectF(at.x(), at.y(), fm.horizontalAdvance(text) + 24, fm.height() + 12)
         plate = QPainterPath()
         plate.addRoundedRect(rect, 10, 10)
-        p.fillPath(plate, QColor(theme.GLASS_BOTTOM.red(), theme.GLASS_BOTTOM.green(), theme.GLASS_BOTTOM.blue(), 235))
+        p.fillPath(plate, theme.overlay_plate(235))
         p.strokePath(plate, QPen(color, 1.6))
         p.setFont(font)
         p.setPen(QColor('#FFF4FA'))

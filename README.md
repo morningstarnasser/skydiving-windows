@@ -164,6 +164,10 @@ The app needs at least one model that can read images.
 | `IRIS_API_BASE` | Optional. Base URL of another compatible endpoint, for example a gateway or a local server (`http://127.0.0.1:8000/v1`). |
 | `IRIS_API_KEY` | Optional. Key for `IRIS_API_BASE`, if it differs from `OPENAI_API_KEY`. |
 
+The floating controls use tinted glass and respect the Windows transparency setting at launch. The × stops the session and hides the compact composer and cloud. Use the notification area icon or Ctrl+Alt+I to bring it back. Drawings disappear after six seconds. Notes and pending confirmations stay visible.
+
+The direct API groups models by provider and family, newest versions first. Opening the composer on the direct route refreshes the model list in the background if it is at least a minute old. The editor accepts keystrokes as soon as it appears. Screen capture uses Windows GDI and Qt scaling with a Pillow fallback, preserving the selected monitors and their coordinates.
+
 Then pick a vision-capable model from the list under Settings → Agents. The choice takes effect at once. "Automatic" always uses the newest suitable model. The list is fetched from the API every time the settings open and once a minute after that; models that disappear upstream leave the list, new ones appear. If the chosen model is gone, the newest of the same family takes over.
 
 **NVIDIA (NIM).** Set `NVIDIA_API_KEY`, or put the key into `%USERPROFILE%\.config\nvidia\api.key`. The model list is fetched live. NVIDIA does not say which models accept pictures, so the app tries each new one once, with a tiny blue square and, if that is refused, with text alone. A model that answers text but gets no picture is still usable: the app then hands it **the screen in words** instead of the screenshot, namely the controls of the window in front and of the taskbar with their names (UI Automation) and every readable line on screen (Windows' own text recognition), each with the point to click. Describing the screen takes about a third of a second. "Automatic" uses the fastest model that takes pictures, otherwise the fastest that answers text, preferring models built for pictures; pictures are used again by themselves once NVIDIA accepts them. Measured on 23 December 2026, while NVIDIA refused every picture: Nemotron 3 Nano Omni and Nemotron 3.5 Super VL named the exact point of taskbar buttons and read the clock correctly, at 2 to 10 seconds per step. What has neither a name nor text (a drawing, a photo, an unlabelled icon inside a web page) is invisible this way, and whole tasks driven by the real pointer have not been measured with it.
@@ -206,7 +210,7 @@ Things to try:
 
 | Section | What you can set |
 |---|---|
-| **General** | Shortcuts for open and stop, whether the cloud is always shown, start at sign-in, daily update check, interface language (English, German), colour scheme (blue, pink), custom instructions sent with every request. |
+| **General** | Shortcuts for open and stop, whether the cloud is always shown, start at sign-in, daily update check, interface language (English, German), colour scheme (light pink by default, blue or pink), custom instructions sent with every request. |
 | **Agents** | Agent, model per agent, reasoning effort on the direct route, own command, automatic fallback, step limit and time limit per step. |
 | **Voice** | Session or single request, listen on open, spoken replies, voice, how the end of a sentence is detected, speech language, microphone, cue tones. |
 | **Control** | Whether the assistant may click and type at all, own pointer or system pointer, pointer size, action speed, wait time after you take over, review pause, which screens it sees, picture size, whether it sees its own windows. |
@@ -248,7 +252,7 @@ Read this before you use it on a PC with sensitive data.
 ## Tests
 
 ```
-python -m pytest                 # 149 tests, about a minute
+python -m pytest                 # 179 tests, about a minute and a half
 python -m pytest -m live         # real agents; needs their sign-ins and network
 python tests/render_shots.py     # every view as PNG into data/shots
 python tools/make_media.py       # regenerate docs/card.png and docs/demo.gif

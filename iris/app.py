@@ -47,7 +47,7 @@ class IrisApp(QObject):
         super().__init__()
         self.qt, self.cfg = qt_app, config.load()
         i18n.set_language(self.cfg.get('ui_language', 'en'))
-        theme.apply(self.cfg.get('theme', 'blue'))
+        theme.apply(self.cfg.get('theme', 'rose'))
         self.store = Store(config.data_dir() / 'iris.db')
         self.engine = Engine(self.cfg, self.store, input_backend)
         threading.Thread(target=control.installed_apps, daemon=True).start()     # program names, ready before the first session
@@ -78,10 +78,12 @@ class IrisApp(QObject):
 
         self.panel.submitted.connect(self.submit)
         self.panel.stop_requested.connect(self.stop)
+        self.panel.close_requested.connect(self.stop_and_hide)
         self.panel.mic_toggled.connect(self.toggle_voice)
         self.panel.escaped.connect(self._escape)
         self.panel.moved.connect(self._remember_position)
         self.panel.cloud_clicked.connect(self.toggle_composer)
+        self.panel.composer_opened.connect(self._composer_opened)
         self.panel.update_clicked.connect(self.install_update)
         e = self.engine
         e.state_changed.connect(self._engine_state)
@@ -142,11 +144,33 @@ class IrisApp(QObject):
         for window in (self.panel, self.overlay):
             capture.exclude_from_capture(window.winId(), hide)
 
+    def create_tray_menu(self):
+        menu = QMenu()
+        show = menu.addAction('')
+        stop = menu.addAction('')
+
+        def refresh():
+            show.setText(t('Eingabe anzeigen'))
+            stop.setText(t('Iris stoppen und Eingabe ausblenden'))
+            show.setVisible(not self.panel.is_open)
+            # A running task may have folded the editor into the floating cloud.
+            stop.setVisible(self.panel.isVisible())
+
+        def open_if_closed():
+            if not self.panel.is_open:
+                self.toggle_composer()
+
+        refresh()
+        menu.aboutToShow.connect(refresh)
+        show.triggered.connect(open_if_closed)
+        stop.triggered.connect(self.stop_and_hide)
+        return menu
+
     def _build_tray(self):
         self.tray = QSystemTrayIcon(art.app_icon(), self)
         self.tray.setToolTip('Iris')
-        menu, found = QMenu(), []
-        for label, slot in (('Iris öffnen', self.toggle_composer), ('Sprechen', self.toggle_voice),
+        menu, found = self.create_tray_menu(), []
+        for label, slot in (('Sprechen', self.toggle_voice),
                             ('Stopp', self.stop), ('Zeichnungen entfernen', self.overlay.erase), (None, None), ('Einstellungen …', self.open_settings),
                             ('Sitzungsprotokoll …', self.open_log), ('Einführung …', self.open_onboarding),
                             (None, None), ('Update installieren', self.install_update),
@@ -168,6 +192,10 @@ class IrisApp(QObject):
         self.tray.show()
 
     # ---- actions ------------------------------------------------------------
+    def _composer_opened(self):
+        if self.cfg['agent'] == 'direct':
+            agents.warm_proxy_routes()
+
     def toggle_composer(self):
         """The shortcut starts a session (composer open, listening at once) and the same shortcut ends it."""
         if self.call and not self.panel.is_open:
@@ -193,6 +221,10 @@ class IrisApp(QObject):
             self.call.send_text(text.strip())        # typing and talking mix freely during a call
             return None
         return self.engine.submit(text.strip(), voice_input)
+
+    def stop_and_hide(self):
+        self.panel.dismiss()
+        self.stop()
 
     def stop(self):
         if self.call:
@@ -275,6 +307,7 @@ class IrisApp(QObject):
             return
         if self.cfg.get('voice_mode', 'live') == 'live' and not self.recorder.active and self.start_call():
             return
+        self.panel.restore()
         self._dictate()                              # no live session possible: record one request instead
 
     # ---- live call ----------------------------------------------------------
@@ -284,6 +317,7 @@ class IrisApp(QObject):
 
     def start_call(self):
         """Open a live voice call. Falls back to one-shot dictation when the speech model is not available."""
+        self.panel.restore()
         self.cfg['_memory'] = self.brain.recall('') if self.cfg.get('use_memory', True) else []
         call = self._call_factory()
         call.state.connect(self._call_state)
@@ -516,16 +550,19 @@ class IrisApp(QObject):
         self.cfg.update(new)                     # same dict object the engine reads
         config.save(self.cfg)
         i18n.set_language(self.cfg.get('ui_language', 'en'))
-        if self.cfg.get('theme', 'blue') != theme.NAME:
-            theme.apply(self.cfg.get('theme', 'blue'))
+        if self.cfg.get('theme', 'rose') != theme.NAME:
+            theme.apply(self.cfg.get('theme', 'rose'))
+            self.panel.editor.apply_palette()
             self.panel.update()
-            self.qt.setWindowIcon(art.app_icon())
-            if self.tray:
-                self.tray.setIcon(art.app_icon())
+        if language_changed:
+            self.panel.close_button.translate()
+            self.panel.editor.setAccessibleName(t('Anfrage an Iris'))
         if language_changed and self.tray:
             self.tray.hide()
             self._build_tray()                       # menu texts in the new language
         self._bind_hotkeys()
+        if self.cfg['show_cloud'] and not self.panel.show_cloud:
+            self.panel.restore()
         self.panel.keep_focus, self.panel.show_cloud = self.cfg['keep_focus'], self.cfg['show_cloud']
         self.panel.set_mode(self.panel.mode)
         self._cover_display()

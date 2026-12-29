@@ -1,13 +1,10 @@
-"""Iris's own artwork, drawn in code: the pink cumulus cloud, the pointer arrow and small icons."""
-import math
+"""Iris's own artwork, drawn in code: the cumulus cloud, the pointer arrow and small icons."""
+import math, pathlib, sys
 from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import (QColor, QIcon, QLinearGradient, QPainter, QPainterPath, QPainterPathStroker, QPen,
-                           QPixmap, QPolygonF, QRadialGradient)
+                           QPolygonF, QRadialGradient, QTransform)
 from . import theme
 
-# Cumulus built from a rounded base and four bumps, in units of half the cloud width.
-_BUMPS = [(-0.50, 0.08, 0.36), (-0.10, -0.24, 0.50), (0.42, -0.06, 0.40), (0.68, 0.20, 0.27)]
-_BASE = (-0.88, 0.04, 1.84, 0.54, 0.27)          # x, y, w, h, corner radius
 # Kite-shaped pointer: tip top-left, right wing, inner notch, lower wing (in units of its height).
 # Fitted against the outline in the reference video: these values cover it to 97 % (the first guess reached 81 %).
 _ARROW = [(0.0, 0.0), (1.0, 0.34), (0.48, 0.44), (0.33, 1.0)]
@@ -15,18 +12,16 @@ _ARROW_ASPECT, _ARROW_ROUND, _ARROW_EDGE = 0.944, 0.16, 0.074      # width / hei
 
 
 def cloud_path(cx, cy, size, level=0.0, phase=0.0):
-    """Cloud outline, `size` pixels wide. `level` (0..1) swells the bumps with the voice."""
-    s = size / 1.84
-    cy = cy + 0.06 * s
-    x, y, w, h, r = _BASE
+    """A single smooth contour avoids seams between lobes at small menu-bar sizes."""
+    swell = min(1.0, max(0.0, level)) * (0.04 + 0.025 * math.sin(phase * 3))
     path = QPainterPath()
-    path.addRoundedRect(QRectF(cx + x * s, cy + y * s, w * s, h * s), r * s, r * s)
-    for i, (bx, by, br) in enumerate(_BUMPS):
-        swell = 1 + 0.016 * math.sin(phase + i * 1.9) + level * 0.24 * (0.55 + 0.45 * math.sin(phase * 3.1 + i * 2.3))
-        bump = QPainterPath()
-        bump.addEllipse(QPointF(cx + bx * s, cy + by * s), br * s * swell, br * s * swell)
-        path = path.united(bump)
-    return path.simplified()
+    path.moveTo(-0.26, 0.32)
+    path.cubicTo(-0.57, 0.32, -0.58, -0.10, -0.31, -0.13)
+    path.cubicTo(-0.26, -0.42 - swell, 0.06, -0.46 - swell, 0.18, -0.23)
+    path.cubicTo(0.32, -0.26, 0.42, -0.14, 0.40, -0.03)
+    path.cubicTo(0.59, 0.06, 0.50, 0.32, 0.29, 0.32)
+    path.closeSubpath()
+    return QTransform.fromTranslate(cx, cy).scale(size, size).map(path)
 
 
 def arrow_path(x, y, height, grow=0.0):
@@ -54,12 +49,11 @@ def _rgba(rgb, alpha):
 def paint_cloud(p, cx, cy, size, level=0.0, phase=0.0, opacity=1.0, arrow=True, mode='idle', arrow_scale=1.0):
     """Glass cloud in the colours of the active look.
 
-    It floats and breathes while idle, sends out rings and swells with the voice while listening,
+    It rests while idle, swells with the voice while listening,
     and a band of light sweeps across it while Iris works.
     """
     if opacity <= 0.01:
         return
-    cy += math.sin(phase * 0.9) * size * 0.022                          # floating
     path = cloud_path(cx, cy, size, level, phase)
     top, mid, low = theme.CLOUD
     p.save()
@@ -67,47 +61,34 @@ def paint_cloud(p, cx, cy, size, level=0.0, phase=0.0, opacity=1.0, arrow=True, 
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
     p.setPen(Qt.PenStyle.NoPen)
 
-    if mode == 'listening':                                              # rings travelling outwards
-        for i in range(2):
-            k = (phase * 0.16 + i * 0.5) % 1.0
-            ring = cloud_path(cx, cy, size * (1.05 + 0.55 * k), 0.0, phase)
-            strength = (1 - k) * (70 + 150 * min(1.0, level * 1.5))
-            p.strokePath(ring, QPen(_rgba(theme.HALO, strength), max(1.2, size * 0.035 * (1 - k * 0.5))))
-    glow = 0.10 + (0.30 * level if mode == 'listening' else 0.08 * (0.5 + 0.5 * math.sin(phase * 1.3)) if mode != 'idle' else 0.0)
-    if glow > 0.02:                                                      # soft light around the cloud
-        halo = QRadialGradient(cx, cy, size * (0.66 + 0.30 * level))
-        halo.setColorAt(0.0, _rgba(theme.HALO, 255 * min(0.55, glow * 1.6)))
-        halo.setColorAt(1.0, _rgba(theme.HALO, 0))
-        p.setBrush(halo)
-        p.drawEllipse(QPointF(cx, cy), size * 0.98, size * 0.98)
-
-    for width, alpha in ((0.20, 12), (0.13, 20), (0.07, 32)):           # drop shadow
+    if mode == 'listening':
+        k = (phase * 0.22) % 1.0
+        ring = cloud_path(cx, cy, size * (1.04 + 0.28 * k), level, phase)
+        p.strokePath(ring, QPen(_rgba(theme.HALO, (1 - k) * (76 + 94 * level)), 1.0))
+    for width, alpha in ((0.17, 6), (0.10, 10), (0.05, 18)):
         pen = QPen(_rgba(theme.SHADOW, alpha), size * width)
         pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
-        p.strokePath(path.translated(0, size * 0.045), pen)
+        p.strokePath(path.translated(0, size * 0.035), pen)
 
     body = QLinearGradient(0, cy - size * 0.40, 0, cy + size * 0.36)
-    body.setColorAt(0.0, _rgba(top, 238))
-    body.setColorAt(0.42, _rgba(mid, 234))
-    body.setColorAt(1.0, _rgba(low, 242))
+    body.setColorAt(0.0, _rgba(top, 255 if theme.SOLID else 235))
+    body.setColorAt(0.56, _rgba(mid, 255 if theme.SOLID else 198))
+    body.setColorAt(0.9, _rgba(low, 255 if theme.SOLID else 225))
+    body.setColorAt(1, _rgba(mid, 255 if theme.SOLID else 247))
     p.fillPath(path, body)
     p.setClipPath(path)
     bounds = path.boundingRect()
-    s = size / 1.84
-    for i, (bx, by, br) in enumerate(_BUMPS):                            # each bump catches its own light
-        drift = math.sin(phase * 0.6 + i) * 0.04
-        light = QRadialGradient(cx + (bx - 0.10 + drift) * s, cy + (by - 0.14) * s, br * s * 0.95)
-        light.setColorAt(0.0, QColor(255, 255, 255, 100))
-        light.setColorAt(1.0, QColor(255, 255, 255, 0))
-        p.fillRect(bounds, light)
-    gloss = QRadialGradient(cx - size * (0.14 - 0.05 * math.sin(phase * 0.5)), cy - size * 0.26, size * 0.34)
-    gloss.setColorAt(0.0, QColor(255, 255, 255, 155))
+    gloss = QRadialGradient(cx - size * 0.16, cy - size * 0.27, size * 0.42)
+    gloss.setColorAt(0.0, QColor(255, 255, 255, 84))
     gloss.setColorAt(1.0, QColor(255, 255, 255, 0))
     p.fillRect(bounds, gloss)
-    shade = QLinearGradient(0, cy + size * 0.08, 0, cy + size * 0.40)
-    shade.setColorAt(0.0, _rgba(theme.SHADOW, 0))
-    shade.setColorAt(1.0, _rgba(theme.SHADOW, 110))
-    p.fillRect(bounds, shade)
+    if not theme.SOLID:
+        # Highlight the bevel on the lit side without washing out the pointer.
+        reflection = QLinearGradient(bounds.topLeft(), bounds.bottomRight())
+        reflection.setColorAt(0, QColor(255, 255, 255, 246))
+        reflection.setColorAt(.58, QColor(255, 255, 255, 0))
+        reflection.setColorAt(1, QColor(255, 255, 255, 120))
+        p.strokePath(path, QPen(reflection, max(2.5, size * .105)))
     if mode in ('working', 'thinking'):                                  # a band of light sweeps across
         k = (phase * 0.22) % 1.6 - 0.3
         x0 = bounds.left() + bounds.width() * k
@@ -116,8 +97,11 @@ def paint_cloud(p, cx, cy, size, level=0.0, phase=0.0, opacity=1.0, arrow=True, 
         sweep.setColorAt(0.5, QColor(255, 255, 255, 120))
         sweep.setColorAt(1.0, QColor(255, 255, 255, 0))
         p.fillRect(bounds, sweep)
-    p.strokePath(path, QPen(QColor(255, 255, 255, 195), max(1.8, size * 0.05)))    # glass rim
     p.setClipping(False)
+    rim = QLinearGradient(0, bounds.top(), 0, bounds.bottom())
+    rim.setColorAt(0, QColor(255, 255, 255, 226))
+    rim.setColorAt(1, _rgba(theme.SHADOW, 105))
+    p.strokePath(path, QPen(rim, max(0.65, size * 0.019)))
 
     if not arrow:                                                        # the pointer is out working: its seat stays
         seat = QRadialGradient(cx, cy + size * 0.04, size * 0.17)
@@ -127,7 +111,7 @@ def paint_cloud(p, cx, cy, size, level=0.0, phase=0.0, opacity=1.0, arrow=True, 
         p.setBrush(seat)
         p.drawEllipse(QPointF(cx, cy + size * 0.04), size * 0.17, size * 0.17)
     if arrow:
-        h = size * 0.40 * arrow_scale
+        h = size * 0.355 * arrow_scale
         nudge = math.sin(phase * 1.7) * size * 0.012 if mode in ('working', 'thinking') else 0.0   # the pointer is busy
         p.setPen(Qt.PenStyle.NoPen)
         p.setBrush(QColor(theme.MAGENTA))
@@ -168,7 +152,7 @@ def paint_mic(p, cx, cy, size, color, level=None):
             p.drawRoundedRect(QRectF(cx - size * 0.5 + i * size * 0.22, cy - h / 2, size * 0.13, h),
                               size * 0.065, size * 0.065)
     else:
-        pen = QPen(color, max(1.6, size * 0.09))
+        pen = QPen(color, max(1.3, size * 0.09))
         pen.setCapStyle(Qt.PenCapStyle.RoundCap)
         p.setPen(pen)
         p.setBrush(Qt.BrushStyle.NoBrush)
@@ -180,11 +164,13 @@ def paint_mic(p, cx, cy, size, color, level=None):
 
 
 def paint_stop(p, cx, cy, diameter, hover=False):
-    """White disc with a rounded square: the stop button."""
+    """Contrasting disc with a rounded square: the stop button."""
     p.save()
     p.setRenderHint(QPainter.RenderHint.Antialiasing)
     p.setPen(Qt.PenStyle.NoPen)
-    p.setBrush(QColor(255, 255, 255, 255 if hover else 238))
+    disc = QColor(theme.TEXT) if theme.GLASS_BOTTOM.lightness() > 128 else QColor('#FFFFFF')
+    disc.setAlpha(255 if hover else 238)
+    p.setBrush(disc)
     p.drawEllipse(QPointF(cx, cy), diameter / 2, diameter / 2)
     side = diameter * 0.36
     p.setBrush(QColor(theme.GLASS_BOTTOM.red(), theme.GLASS_BOTTOM.green(), theme.GLASS_BOTTOM.blue()))
@@ -193,12 +179,7 @@ def paint_stop(p, cx, cy, diameter, hover=False):
 
 
 def app_icon():
-    icon = QIcon()
-    for px in (16, 24, 32, 48, 64, 128, 256):
-        pm = QPixmap(px, px)
-        pm.fill(Qt.GlobalColor.transparent)
-        painter = QPainter(pm)
-        paint_cloud(painter, px / 2, px / 2, px * 0.90, arrow=px >= 24)
-        painter.end()
-        icon.addPixmap(pm)
-    return icon
+    """Explorer, taskbar, tray and windows all use the same multi-resolution tile."""
+    folder = pathlib.Path(sys.executable).parent if getattr(sys, 'frozen', False) else (
+        pathlib.Path(__file__).resolve().parents[2] / 'packaging')
+    return QIcon(str(folder / 'iris.ico'))

@@ -6,7 +6,7 @@ to click, in the pixels of the screenshot the model would otherwise have seen, s
 
 What has neither a name nor text (a drawing, a photo, an unlabelled icon inside a web page) stays invisible this way.
 """
-import asyncio, ctypes, os, threading
+import asyncio, ctypes, math, os, threading
 from ctypes import wintypes
 
 _KINDS = {50000: 'button', 50031: 'button', 50002: 'checkbox', 50003: 'choice', 50004: 'field', 50005: 'link',
@@ -91,6 +91,16 @@ def _segments(words):
     yield part
 
 
+def _ocr_point(x, y, width, height, angle):
+    """Windows reports word boxes in the deskewed image, rotated around the image centre."""
+    if not angle:
+        return x, y
+    radians = math.radians(angle)
+    c, s = math.cos(radians), math.sin(radians)
+    dx, dy = x - width / 2, y - height / 2
+    return width / 2 + dx * c - dy * s, height / 2 + dx * s + dy * c
+
+
 def _lines(shot, out):
     """Readable text anywhere in the captured area: (text, x, y) in picture pixels."""
     try:
@@ -115,13 +125,16 @@ def _lines(shot, out):
         async def read():
             return await engine.recognize_async(bitmap)
         to_picture = max(shrink, 1) / shot.scale
-        for line in asyncio.run(read()).lines:
+        result = asyncio.run(read())
+        angle = result.text_angle
+        for line in result.lines:
             words = list(line.words)
             for part in (_segments(words) if words else ()):
                 first, last = part[0].bounding_rect, part[-1].bounding_rect
-                x = (first.x + last.x + last.width) / 2 * to_picture
-                y = (first.y + first.height / 2) * to_picture
-                out.append((' '.join(w.text for w in part)[:80], round(x), round(y)))
+                x = (first.x + last.x + last.width) / 2
+                y = (first.y + last.y) / 2 + (first.height + last.height) / 4
+                x, y = _ocr_point(x, y, img.width, img.height, angle)
+                out.append((' '.join(w.text for w in part)[:80], round(x * to_picture), round(y * to_picture)))
     except (ImportError, OSError, AttributeError, ValueError, RuntimeError):
         pass
 
