@@ -164,7 +164,7 @@ The app needs at least one model that can read images.
 | `IRIS_API_BASE` | Optional. Base URL of another compatible endpoint, for example a gateway or a local server (`http://127.0.0.1:8000/v1`). |
 | `IRIS_API_KEY` | Optional. Key for `IRIS_API_BASE`, if it differs from `OPENAI_API_KEY`. |
 
-The floating controls use tinted glass and respect the Windows transparency setting at launch. The × stops the session and hides the compact composer and cloud. Use the notification area icon or Ctrl+Alt+I to bring it back. Drawings disappear after six seconds. Notes and pending confirmations stay visible.
+The floating controls use tinted glass and respect the Windows transparency setting at launch. The × stops the session and hides the compact composer and cloud. Use the Iris button in the taskbar, the notification area icon or Ctrl+Alt+I to bring it back. The taskbar button is there from 2.5.0: it opens the composer, and "Close window" in its menu stops the session and hides the cloud without ending the app. Drawings disappear after six seconds. Notes and pending confirmations stay visible.
 
 The direct API groups models by provider and family, newest versions first. Opening the composer on the direct route refreshes the model list in the background if it is at least a minute old. The editor accepts keystrokes as soon as it appears. Screen capture uses Windows GDI and Qt scaling with a Pillow fallback, preserving the selected monitors and their coordinates.
 
@@ -252,7 +252,7 @@ Read this before you use it on a PC with sensitive data.
 ## Tests
 
 ```
-python -m pytest                 # 179 tests, about a minute and a half
+python -m pytest                 # 182 tests, about a minute and a half
 python -m pytest -m live         # real agents; needs their sign-ins and network
 python tests/render_shots.py     # every view as PNG into data/shots
 python tools/make_media.py       # regenerate docs/card.png and docs/demo.gif

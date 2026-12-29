@@ -90,12 +90,13 @@ class Harness:
             old.unlink()
         (self.box / 'plan.json').write_text(json.dumps({'replies': list(replies), 'exit': exit_code}), encoding='utf-8')
 
-    def start(self, input_backend=None, transcriber=None, onboarding=False, call_factory=None, **overrides):
+    def start(self, input_backend=None, transcriber=None, onboarding=False, call_factory=None, taskbar=False, **overrides):
         from iris import control
         from iris.app import IrisApp
         (self.home / 'config.json').write_text(json.dumps(dict(self.settings, **overrides)), encoding='utf-8')
         self.input = input_backend or control.RecordingInput()
-        self.app = IrisApp(self.qt, self.input, transcriber, tray=False, onboarding=onboarding, call_factory=call_factory)
+        self.app = IrisApp(self.qt, self.input, transcriber, tray=False, onboarding=onboarding, call_factory=call_factory,
+                           taskbar=taskbar)
         self.statuses, self.modes = [], []
         self.app.engine.status.connect(self.statuses.append)
         self.app.engine.task_finished.connect(lambda *a: self.modes.append('finished'))

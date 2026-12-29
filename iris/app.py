@@ -16,6 +16,7 @@ from .ui.logwin import LogWindow
 from .ui.onboarding import Onboarding
 from .ui.overlay import Overlay
 from .ui.settings import SettingsWindow
+from .ui.taskbar import TaskbarButton
 
 RUN_KEY = r'Software\Microsoft\Windows\CurrentVersion\Run'
 
@@ -43,7 +44,8 @@ class IrisApp(QObject):
     _update_checked = Signal(object, bool)   # latest release or None, whether the user asked for the check
     _update_fetched = Signal(str, str)       # path of the verified setup file, or '' and why it failed
 
-    def __init__(self, qt_app, input_backend=None, transcriber=None, tray=True, onboarding=True, call_factory=None):
+    def __init__(self, qt_app, input_backend=None, transcriber=None, tray=True, onboarding=True, call_factory=None,
+                 taskbar=None):
         super().__init__()
         self.qt, self.cfg = qt_app, config.load()
         i18n.set_language(self.cfg.get('ui_language', 'en'))
@@ -62,7 +64,7 @@ class IrisApp(QObject):
         self.transcriber = transcriber or voice.transcribe
         self.speaker = voice.Speaker()
         self.recorder = voice.Recorder(config.data_dir() / 'last_mic.wav')
-        self.settings = self.log_window = self.intro = self.tray = None
+        self.settings = self.log_window = self.intro = self.tray = self.taskbar = None
         self.call, self._call_factory, self._screen_calls = None, call_factory or self._new_call, {}
         self._spoken = []                                # what the user said lately: (time, words)
         self.messages = []                               # shortcut problems, shown in the tray
@@ -118,6 +120,8 @@ class IrisApp(QObject):
 
         if tray and QSystemTrayIcon.isSystemTrayAvailable():
             self._build_tray()
+        if tray if taskbar is None else taskbar:         # the real app has both; tests ask for either one
+            self._build_taskbar()
         if self.cfg['show_cloud']:
             self.panel.show()
         self._apply_capture_visibility()
@@ -221,6 +225,19 @@ class IrisApp(QObject):
             self.call.send_text(text.strip())        # typing and talking mix freely during a call
             return None
         return self.engine.submit(text.strip(), voice_input)
+
+    def _build_taskbar(self):
+        """A button in the taskbar, so Iris can be found when the cloud is hidden and the tray icon is tucked away."""
+        self.taskbar = TaskbarButton(art.app_icon())
+        self.taskbar.clicked.connect(self.show_composer)
+        self.taskbar.close_requested.connect(self.stop_and_hide)
+
+    def show_composer(self):
+        """Bring the composer up, from wherever Iris was: hidden, folded into the cloud, or already open."""
+        if self.panel.is_open:
+            self.panel.open_composer()                 # already open: bring it to the front and take the keyboard
+        else:
+            self.toggle_composer()
 
     def stop_and_hide(self):
         self.panel.dismiss()
@@ -600,6 +617,8 @@ class IrisApp(QObject):
         self.qt.removeNativeEventFilter(self.hotkeys)
         if self.tray:
             self.tray.hide()
+        if self.taskbar:
+            self.taskbar.remove()
         for window in (self.settings, self.log_window, self.intro, self.overlay, self.panel):
             if window:
                 window.close()
