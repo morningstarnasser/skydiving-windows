@@ -32,8 +32,14 @@ class TaskbarButton(QWidget):
     def _pressed(self):
         if self._ending:
             return
-        self.showMinimized()
+        # Report the press while this window still is the one in front: Windows lets a program hand the keyboard to
+        # another of its windows only then. Folded away first, the composer opened without the keyboard.
         self.clicked.emit()
+        QTimer.singleShot(0, self._fold)
+
+    def _fold(self):
+        if not self._ending:
+            self.showMinimized()
 
     def closeEvent(self, e):
         if self._ending:
