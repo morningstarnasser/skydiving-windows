@@ -4,6 +4,8 @@ The cloud and the composer are tool windows, which Windows leaves out of the tas
 way back was the icon in the notification area, and Windows tucks that one away. This window exists only for its
 taskbar button: it stays minimised and shows nothing, and a press on the button asks for the composer.
 """
+import ctypes, sys
+
 from PySide6.QtCore import QEvent, Qt, QTimer, Signal
 from PySide6.QtWidgets import QWidget
 
@@ -38,7 +40,13 @@ class TaskbarButton(QWidget):
         QTimer.singleShot(0, self._fold)
 
     def _fold(self):
-        if not self._ending:
+        """Minimise without activating anything: the ordinary minimise hands the keyboard to the next window in line,
+        which took it away from the composer that had just opened."""
+        if self._ending:
+            return
+        if sys.platform == 'win32':
+            ctypes.windll.user32.ShowWindow(int(self.winId()), 7)       # SW_SHOWMINNOACTIVE
+        else:
             self.showMinimized()
 
     def closeEvent(self, e):
