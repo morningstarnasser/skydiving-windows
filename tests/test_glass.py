@@ -39,3 +39,23 @@ def test_close_and_reopen_before_first_animation_frame(iris):
         assert panel.editor.toPlainText() == 'Entwurf'
         panel.close_button.click()
         assert not panel.isVisible()
+
+
+def test_light_glass_stands_out_on_a_white_page(iris, monkeypatch):
+    """The pale capsule lay over a browser's white toolbar and could not be seen: its outline must show there."""
+    monkeypatch.setattr(theme, '_solid_surfaces', lambda: False)
+    panel = iris.start(theme='rose').panel
+    image = QImage(260, 60, QImage.Format.Format_ARGB32_Premultiplied)
+    image.fill(Qt.GlobalColor.white)
+    with QPainter(image) as p:
+        p.setRenderHint(QPainter.RenderHint.Antialiasing)
+        panel._glass(p, QRectF(11, 12, 238, 36), 18, False)
+
+    def darkest(points):
+        return min(image.pixelColor(x, y).lightness() for x, y in points)
+    top = darkest((130, y) for y in range(9, 16))            # across the top edge
+    side = darkest((x, 30) for x in range(8, 15))            # across the left edge
+    below = darkest((130, y) for y in range(48, 56))         # the shadow under it
+    assert top <= 205 and side <= 205, (top, side)           # the outline is clearly darker than the white page
+    assert below <= 235, below
+    assert image.pixelColor(130, 30).lightness() >= 225      # the reading area stays light

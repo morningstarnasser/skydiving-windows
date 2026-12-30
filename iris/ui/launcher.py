@@ -487,10 +487,11 @@ class LauncherPanel(QWidget):
         """Tinted glass. Keep the reading area denser than the edges, without sampling the desktop."""
         path = QPainterPath()
         path.addRoundedRect(rect, radius, radius)
-        for width, alpha in ((12, 6), (7, 10), (3, 16)):
+        light = theme.GLASS_BOTTOM.lightness() > 128
+        # Pale glass on a white page (a browser's toolbar) all but vanished: its shadow has to carry it there.
+        for width, alpha in ((12, 13), (7, 22), (3, 34)) if light else ((12, 6), (7, 10), (3, 16)):
             p.strokePath(path.translated(0, 2), QPen(QColor(28, 8, 32, alpha), width))
 
-        light = theme.GLASS_BOTTOM.lightness() > 128
         tint = QColor(theme.GLASS_BOTTOM)
         frost = QColor(theme.GLASS_TOP)
         dense = rect.height() > COMPOSER_H
@@ -514,10 +515,16 @@ class LauncherPanel(QWidget):
                 sheen.setColorAt(at, QColor(255, 255, 255, alpha if light else alpha // 3))
             p.fillPath(path, sheen)
         edge = QLinearGradient(0, rect.top(), 0, rect.bottom())
-        edge.setColorAt(0, QColor(255, 255, 255, 244))
-        edge.setColorAt(.45, QColor(255, 255, 255, 120))
-        edge.setColorAt(1, theme.accent(235) if focus else QColor(*theme.RIM, 130))
-        p.strokePath(path, QPen(edge, 1.25 if focus else 1))
+        if light:
+            # A white top edge is invisible on white. The light look gets its rim colour all the way round.
+            edge.setColorAt(0, QColor(*theme.RIM, 150))
+            edge.setColorAt(.45, QColor(*theme.RIM, 125))
+            edge.setColorAt(1, theme.accent(245) if focus else QColor(*theme.RIM, 175))
+        else:
+            edge.setColorAt(0, QColor(255, 255, 255, 244))
+            edge.setColorAt(.45, QColor(255, 255, 255, 120))
+            edge.setColorAt(1, theme.accent(235) if focus else QColor(*theme.RIM, 130))
+        p.strokePath(path, QPen(edge, 1.5 if light else 1.25 if focus else 1))
         inset = QPainterPath()
         inset.addRoundedRect(rect.adjusted(1.5, 1.5, -1.5, -1.5), radius - 1.5, radius - 1.5)
         p.strokePath(inset, QPen(QColor(255, 255, 255, 108 if light else 42), .85))
